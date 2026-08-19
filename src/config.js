@@ -1,0 +1,70 @@
+import process from 'node:process';
+import { readFileSync } from 'node:fs';
+
+/**
+ * Minimal .env loader so the app runs with plain `node src/index.js`.
+ * Real environment variables always win over the file.
+ */
+export function loadDotEnv(path = '.env') {
+  let raw;
+  try {
+    raw = readFileSync(path, 'utf8');
+  } catch {
+    return;
+  }
+  for (const line of raw.split('\n')) {
+    const trimmed = line.trim();
+    if (!trimmed || trimmed.startsWith('#')) continue;
+    const eq = trimmed.indexOf('=');
+    if (eq === -1) continue;
+    const key = trimmed.slice(0, eq).trim();
+    let value = trimmed.slice(eq + 1).trim();
+    if (
+      (value.startsWith('"') && value.endsWith('"')) ||
+      (value.startsWith("'") && value.endsWith("'"))
+    ) {
+      value = value.slice(1, -1);
+    }
+    if (!(key in process.env)) process.env[key] = value;
+  }
+}
+
+function bool(value, fallback) {
+  if (value === undefined || value === '') return fallback;
+  return ['1', 'true', 'yes', 'on'].includes(value.toLowerCase());
+}
+
+export function loadConfig(env = process.env) {
+  const missing = [];
+  const discordWebhookUrl = env.DISCORD_WEBHOOK_URL?.trim();
+  const shopifyWebhookSecret = env.SHOPIFY_WEBHOOK_SECRET?.trim();
+
+  if (!discordWebhookUrl) missing.push('DISCORD_WEBHOOK_URL');
+  if (!shopifyWebhookSecret) missing.push('SHOPIFY_WEBHOOK_SECRET');
+  if (missing.length) {
+    throw new Error(
+      `Missing required environment variable(s): ${missing.join(', ')}. ` +
+        'Copy .env.example to .env and fill it in.'
+    );
+  }
+
+  if (!/^https:\/\/(discord\.com|discordapp\.com)\/api\/webhooks\//.test(discordWebhookUrl)) {
+    throw new Error(
+      'DISCORD_WEBHOOK_URL does not look like a Discord webhook URL ' +
+        '(expected https://discord.com/api/webhooks/<id>/<token>).'
+    );
+  }
+
+  return {
+    port: Number(env.PORT || 3000),
+    path: env.WEBHOOK_PATH || '/webhooks/shopify',
+    discordWebhookUrl,
+    shopifyWebhookSecret,
+    // Only accept webhooks from this shop, if set. Leave blank to accept any
+    // shop whose payload passes HMAC verification.
+    shopDomain: env.SHOPIFY_STORE_DOMAIN?.trim() || '',
+    showCustomer: bool(env.SHOW_CUSTOMER, true),
+    maxLineItems: Number(env.MAX_LINE_ITEMS || 10),
+    mentionRoleId: env.DISCORD_MENTION_ROLE_ID?.trim() || '',
+  };
+}
