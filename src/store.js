@@ -50,6 +50,45 @@ const SCHEMA = `
   -- Not unique on purpose: one order logged under both orders/create and
   -- orders/paid is two rows that share a reference code, which is correct.
   CREATE INDEX IF NOT EXISTS purchase_log_reference_idx    ON purchase_log (reference_code);
+
+  -- Customer profiles. Identity only: order counts and lifetime value are
+  -- derived from purchase_log on demand, so they can never drift out of sync
+  -- with the log or be double counted by a retried webhook.
+  CREATE TABLE IF NOT EXISTS customers (
+    id            BIGSERIAL PRIMARY KEY,
+    shop_domain   TEXT NOT NULL DEFAULT '',
+    customer_key  TEXT NOT NULL,
+    customer_id   BIGINT,
+    email         TEXT,
+    first_name    TEXT,
+    last_name     TEXT,
+    phone         TEXT,
+    city          TEXT,
+    province      TEXT,
+    country       TEXT,
+    accepts_marketing BOOLEAN,
+    first_seen_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    last_seen_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
+    UNIQUE (shop_domain, customer_key)
+  );
+
+  CREATE INDEX IF NOT EXISTS customers_email_idx ON customers (lower(email));
+  CREATE INDEX IF NOT EXISTS customers_last_seen_idx ON customers (last_seen_at DESC);
+
+  -- Audit trail of slash commands.
+  CREATE TABLE IF NOT EXISTS command_log (
+    id          BIGSERIAL PRIMARY KEY,
+    command     TEXT NOT NULL,
+    invoker_id  TEXT,
+    invoker     TEXT,
+    options     JSONB,
+    ok          BOOLEAN NOT NULL,
+    error       TEXT,
+    duration_ms INTEGER,
+    ran_at      TIMESTAMPTZ NOT NULL DEFAULT now()
+  );
+
+  CREATE INDEX IF NOT EXISTS command_log_ran_at_idx ON command_log (ran_at DESC);
 `;
 
 /**
@@ -77,6 +116,36 @@ function num(value) {
   if (value === null || value === undefined || value === '') return null;
   const parsed = Number(value);
   return Number.isFinite(parsed) ? parsed : null;
+}
+
+/** True for payloads whose own `id` is an order id. */
+export function isOrderTopic(topic) {
+  return String(topic || '').startsWith('orders/');
+}
+
+/**
+ * Which order a webhook is about. Only orders/* carry the order in `id`;
+ * refunds, disputes and fulfilments carry it in `order_id`, and topics like
+ * customers/create or inventory_levels/update are about no order at all.
+ * Reading `id` blindly would file a refund under an order that does not exist.
+ */
+export function orderIdFor(topic, payload) {
+  if (isOrderTopic(topic)) return num(payload.id);
+  return num(payload.order_id);
+}
+
+/**
+ * Stable key for a customer. Shopify's numeric id when present, otherwise the
+ * lowercased email — guest checkouts often have an email and no customer
+ * record.
+ */
+export function customerKeyFor(payload) {
+  const customer = payload.customer || {};
+  if (customer.id !== null && customer.id !== undefined && customer.id !== '') {
+    return `id:${customer.id}`;
+  }
+  const email = payload.email || payload.contact_email || customer.email;
+  return email ? `email:${String(email).trim().toLowerCase()}` : null;
 }
 
 function timestamp(value) {
@@ -121,7 +190,7 @@ export function createStore(pool) {
           webhookId || null,
           topic,
           shopDomain || null,
-          num(order.id),
+          orderIdFor(topic, order),
           order.name || null,
           num(order.total_price ?? order.current_total_price),
           order.currency || null,
@@ -130,7 +199,7 @@ export function createStore(pool) {
           rawBody.toString('utf8'),
           // Derived from the Shopify order id, so both deliveries of the same
           // order carry the same code.
-          referenceFor(num(order.id)),
+          referenceFor(orderIdFor(topic, order)),
         ]
       );
 
@@ -140,6 +209,215 @@ export function createStore(pool) {
         id: result.rows[0].id,
         reference: result.rows[0].reference_code,
       };
+    },
+
+    /**
+     * Records or refreshes a customer profile from an order payload.
+     * Identity only — never counts or totals, so a retried webhook cannot
+     * inflate anything. Safe to call repeatedly.
+     */
+    async upsertCustomer({ shopDomain, order }) {
+      const key = customerKeyFor(order);
+      if (!key) return null;
+
+      const customer = order.customer || {};
+      const address = order.shipping_address || order.billing_address || customer.default_address || {};
+      const email = order.email || order.contact_email || customer.email || null;
+
+      const result = await pool.query(
+        `INSERT INTO customers
+           (shop_domain, customer_key, customer_id, email, first_name, last_name,
+            phone, city, province, country, accepts_marketing)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)
+         ON CONFLICT (shop_domain, customer_key) DO UPDATE SET
+           -- Keep the latest non-null value for each field; a later order with
+           -- a missing name must not blank out one we already have.
+           customer_id       = coalesce(EXCLUDED.customer_id, customers.customer_id),
+           email             = coalesce(EXCLUDED.email, customers.email),
+           first_name        = coalesce(EXCLUDED.first_name, customers.first_name),
+           last_name         = coalesce(EXCLUDED.last_name, customers.last_name),
+           phone             = coalesce(EXCLUDED.phone, customers.phone),
+           city              = coalesce(EXCLUDED.city, customers.city),
+           province          = coalesce(EXCLUDED.province, customers.province),
+           country           = coalesce(EXCLUDED.country, customers.country),
+           accepts_marketing = coalesce(EXCLUDED.accepts_marketing, customers.accepts_marketing),
+           last_seen_at      = now()
+         RETURNING id, customer_key`,
+        [
+          shopDomain || '',
+          key,
+          num(customer.id),
+          email,
+          customer.first_name || address.first_name || null,
+          customer.last_name || address.last_name || null,
+          customer.phone || address.phone || order.phone || null,
+          address.city || null,
+          address.province_code || address.province || null,
+          address.country_code || address.country || null,
+          typeof customer.accepts_marketing === 'boolean' ? customer.accepts_marketing : null,
+        ]
+      );
+      return result.rows[0];
+    },
+
+    /**
+     * A customer profile plus their order history, looked up by email,
+     * Shopify customer id, or reference-style key.
+     * Totals come from purchase_log, not from stored counters.
+     */
+    async findCustomer(query) {
+      const trimmed = String(query || '').trim();
+      if (!trimmed) return null;
+
+      const asNumber = /^\d+$/.test(trimmed) ? Number(trimmed) : null;
+      const profile = await pool.query(
+        `SELECT * FROM customers
+          WHERE lower(email) = lower($1)
+             OR ($2::bigint IS NOT NULL AND customer_id = $2::bigint)
+             OR customer_key = $1
+          ORDER BY last_seen_at DESC
+          LIMIT 1`,
+        [trimmed, asNumber]
+      );
+      if (!profile.rows.length) return null;
+      const row = profile.rows[0];
+
+      const stats = await pool.query(
+        `${DISTINCT_ORDERS_CTE}
+         SELECT count(*)::int                 AS orders,
+                coalesce(sum(total_price), 0) AS spend,
+                max(currency)                 AS currency,
+                min(received_at)              AS first_order_at,
+                max(received_at)              AS last_order_at
+           FROM distinct_orders
+          WHERE ($3::text IS NOT NULL AND payload->'customer'->>'id' = $3::text)
+             OR ($4::text IS NOT NULL
+                 AND lower(coalesce(payload->>'email', payload->>'contact_email')) = lower($4::text))`,
+        [
+          new Date(0).toISOString(),
+          null,
+          row.customer_id ? String(row.customer_id) : null,
+          row.email || null,
+        ]
+      );
+
+      return { ...row, stats: stats.rows[0] };
+    },
+
+    /** Most recent customer profiles. */
+    async recentCustomers(limit = 10) {
+      const result = await pool.query(
+        `SELECT email, first_name, last_name, city, country, last_seen_at
+           FROM customers ORDER BY last_seen_at DESC LIMIT $1`,
+        [limit]
+      );
+      return result.rows;
+    },
+
+    async customerCount() {
+      const result = await pool.query('SELECT count(*)::int AS n FROM customers');
+      return result.rows[0].n;
+    },
+
+    /**
+     * Erases a customer profile and scrubs their details from stored payloads.
+     * For a deletion request, or Shopify's customers/redact webhook.
+     */
+    async forgetCustomer(query) {
+      const found = await this.findCustomer(query);
+      if (!found) return { removed: 0, scrubbed: 0 };
+
+      const scrubbed = await pool.query(
+        `UPDATE purchase_log
+            SET payload = payload
+                  - 'customer' - 'email' - 'contact_email' - 'phone'
+                  - 'billing_address' - 'shipping_address',
+                raw_body = '{"redacted":true}'
+          WHERE ($1::text IS NOT NULL AND payload->'customer'->>'id' = $1::text)
+             OR ($2::text IS NOT NULL
+                 AND lower(coalesce(payload->>'email', payload->>'contact_email')) = lower($2::text))`,
+        [found.customer_id ? String(found.customer_id) : null, found.email || null]
+      );
+
+      const removed = await pool.query('DELETE FROM customers WHERE id = $1', [found.id]);
+      return { removed: removed.rowCount, scrubbed: scrubbed.rowCount };
+    },
+
+    /** Records a slash command invocation. */
+    async logCommand({ command, invoker, options, ok, error, durationMs }) {
+      await pool.query(
+        `INSERT INTO command_log (command, invoker_id, invoker, options, ok, error, duration_ms)
+         VALUES ($1,$2,$3,$4,$5,$6,$7)`,
+        [
+          command,
+          invoker?.id || null,
+          invoker?.name || null,
+          JSON.stringify(options || {}),
+          Boolean(ok),
+          error ? String(error).slice(0, 1000) : null,
+          Number.isFinite(durationMs) ? Math.round(durationMs) : null,
+        ]
+      );
+    },
+
+    async recentCommands(limit = 10) {
+      const result = await pool.query(
+        `SELECT command, invoker, ok, error, duration_ms, ran_at
+           FROM command_log ORDER BY ran_at DESC LIMIT $1`,
+        [limit]
+      );
+      return result.rows;
+    },
+
+    /** When anything was last received from Shopify, and what it was. */
+    async lastReceived() {
+      const result = await pool.query(
+        `SELECT topic, order_name, reference_code, received_at
+           FROM purchase_log ORDER BY received_at DESC LIMIT 1`
+      );
+      return result.rows[0] || null;
+    },
+
+    /** Counts per topic, for /diagnose. */
+    async topicCounts(since) {
+      const result = await pool.query(
+        `SELECT topic, count(*)::int AS n, max(received_at) AS latest
+           FROM purchase_log
+          WHERE ($1::timestamptz IS NULL OR received_at >= $1::timestamptz)
+          GROUP BY topic ORDER BY n DESC`,
+        [since || null]
+      );
+      return result.rows;
+    },
+
+    /** Open escalations, oldest first — the ones needing attention longest. */
+    async openEscalations(limit = 25) {
+      const result = await pool.query(
+        `SELECT id, order_name, reference_code, total_price, currency,
+                escalated_at, escalated_by, escalation_note
+           FROM purchase_log
+          WHERE escalated_at IS NOT NULL
+          ORDER BY escalated_at ASC
+          LIMIT $1`,
+        [limit]
+      );
+      return result.rows;
+    },
+
+    /** Clears an escalation. Returns the updated row, or null. */
+    async resolveEscalation(rowId, { by, note }) {
+      const result = await pool.query(
+        `UPDATE purchase_log
+            SET escalated_at = NULL,
+                escalation_note = CASE
+                  WHEN $3::text IS NOT NULL
+                    THEN coalesce(escalation_note || ' | ', '') || 'resolved by ' || coalesce($2,'someone') || ': ' || $3
+                  ELSE escalation_note END
+          WHERE id = $1 AND escalated_at IS NOT NULL
+          RETURNING id, order_name, reference_code, escalation_note`,
+        [rowId, by || null, note || null]
+      );
+      return result.rows[0] || null;
     },
 
     /** Marks a row as successfully announced in Discord. Best-effort. */

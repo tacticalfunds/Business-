@@ -250,3 +250,100 @@ test('the notification carries the reference code', options, async () => {
   const message = await run('search_order', { options: { order_number: '777' } });
   assert.match(field(message, 'Ref').value, /^`[A-Z]\d\d[A-Z]{2}`$/);
 });
+
+test('/escalations lists open items oldest first', options, async () => {
+  const a = await log({ id: 20, name: '#20', total_price: '10.00', line_items: [item('Cap', 1, '10.00')] });
+  const b = await log({ id: 21, name: '#21', total_price: '10.00', line_items: [item('Cap', 1, '10.00')] });
+  await store.escalate(a.id, { by: 'Sam', note: 'first' });
+  await store.escalate(b.id, { by: 'Alex', note: 'second' });
+
+  const message = await run('escalations');
+  assert.match(message.embeds[0].title, /2 open escalations/);
+  assert.ok(
+    message.embeds[0].description.indexOf('#20') < message.embeds[0].description.indexOf('#21'),
+    'oldest first'
+  );
+});
+
+test('/escalations says so when there are none', options, async () => {
+  const message = await run('escalations');
+  assert.equal(message.embeds[0].title, 'No open escalations');
+});
+
+test('/resolve_order clears an escalation', options, async () => {
+  const { id } = await log({ id: 22, name: '#22', total_price: '10.00', line_items: [item('Cap', 1, '10.00')] });
+  await store.escalate(id, { by: 'Sam', note: 'damaged' });
+
+  const message = await run('resolve_order', { options: { order_number: '22', note: 'replacement sent' } });
+  assert.equal(message.embeds[0].title, 'Escalation resolved');
+  assert.equal((await store.openEscalations()).length, 0);
+});
+
+test('/resolve_order on a healthy order says there is nothing to do', options, async () => {
+  await log({ id: 23, name: '#23', total_price: '10.00', line_items: [item('Cap', 1, '10.00')] });
+  const message = await run('resolve_order', { options: { order_number: '23' } });
+  assert.match(message.embeds[0].title, /was not escalated/);
+  assert.equal(message.flags, EPHEMERAL);
+});
+
+test('/last_received warns when nothing has ever arrived', options, async () => {
+  const message = await run('last_received');
+  assert.equal(message.embeds[0].title, 'Nothing received yet');
+});
+
+test('/last_received is happy about a recent delivery', options, async () => {
+  await log({ id: 24, name: '#24', total_price: '10.00', line_items: [item('Cap', 1, '10.00')] });
+  const message = await run('last_received');
+  assert.equal(message.embeds[0].title, 'Shopify is reaching us');
+});
+
+test('/last_received flags a silent webhook, which looks like a quiet day', options, async () => {
+  await log({ id: 25, name: '#25', total_price: '10.00', line_items: [item('Cap', 1, '10.00')] });
+  await pool.query("UPDATE purchase_log SET received_at = now() - interval '3 days'");
+
+  const message = await run('last_received');
+  assert.match(message.embeds[0].title, /over 24 hours/);
+  assert.match(message.embeds[0].description, /disabled after repeated delivery failures/);
+});
+
+test('/diagnose reports every stage of the pipeline', options, async () => {
+  await log({ id: 26, name: '#26', total_price: '10.00', line_items: [item('Cap', 1, '10.00')] });
+
+  const message = await run('diagnose', { queue: { depth: 0, dropped: 0 } });
+  const text = message.embeds[0].description;
+  for (const label of ['Database', 'Shopify webhooks', 'Discord delivery', 'Queue', 'Escalations', 'Customer profiles']) {
+    assert.match(text, new RegExp(label), `reports on ${label}`);
+  }
+  assert.match(field(message, 'Topics logged').value, /orders\/paid/);
+  assert.equal(message.flags, EPHEMERAL);
+});
+
+test('/diagnose flags pending deliveries and dropped items', options, async () => {
+  await log({ id: 27, name: '#27', total_price: '10.00', line_items: [item('Cap', 1, '10.00')] });
+  const message = await run('diagnose', { queue: { depth: 4, dropped: 2 } });
+  assert.match(message.embeds[0].description, /⚠️ \*\*Discord delivery\*\*/);
+  assert.match(message.embeds[0].description, /dropped 2/);
+});
+
+test('/customer shows a profile with lifetime value', options, async () => {
+  const payload = {
+    id: 30, name: '#30', currency: 'USD', total_price: '80.00',
+    email: 'jane@example.com',
+    customer: { id: 55, first_name: 'Jane', last_name: 'Doe' },
+    shipping_address: { city: 'Austin', country_code: 'US' },
+    line_items: [item('Cap', 1, '80.00')],
+  };
+  await log(payload);
+  await store.upsertCustomer({ shopDomain: 'demo.myshopify.com', order: payload });
+
+  const message = await run('customer', { options: { query: 'jane@example.com' } });
+  assert.equal(message.embeds[0].title, 'Jane Doe');
+  assert.equal(field(message, 'Orders').value, '1');
+  assert.equal(field(message, 'Lifetime value').value, '$80.00');
+  assert.equal(message.flags, EPHEMERAL, 'personal data stays out of the public channel');
+});
+
+test('/customer reports a miss', options, async () => {
+  const message = await run('customer', { options: { query: 'nobody@example.com' } });
+  assert.match(message.embeds[0].title, /No customer matching/);
+});

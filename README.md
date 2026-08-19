@@ -148,8 +148,14 @@ questions about the purchase log.
 | `/export [group_by] [days]` | Sales as a CSV attachment, by product or vendor |
 | `/view_queue` | Delivery backlog, purchases not yet announced, open escalations |
 | `/escalate_order <number> [reason]` | Flag an order for follow-up and ping the team |
+| `/resolve_order <number> [note]` | Clear an escalation |
+| `/escalations` | Everything currently flagged, oldest first |
+| `/customer <email>` | Profile, order count and lifetime value |
+| `/last_received` | When Shopify last sent anything — catches silent webhook death |
+| `/diagnose` | Checks every stage of the pipeline in one go |
 
-`/search_order` and `/view_queue` answer privately (only you see them).
+`/search_order`, `/view_queue`, `/customer`, `/diagnose`, `/last_received` and
+`/escalations` answer privately (only you see them) — ops noise, or personal data.
 `/escalate_order` is deliberately public and pings `DISCORD_ESCALATION_ROLE_ID`
 — escalating is a request for someone else to act.
 
@@ -282,6 +288,65 @@ At high volume this is a real horizon, not a theoretical one. Adding one letter
 to 45.7 million — change `PLACES` and `TOTAL_CODES` in `src/reference.js` if you
 get there. Codes already issued would change, so do it deliberately.
 
+## Customer profiles
+
+Every order builds or refreshes a row in `customers`: name, email, phone,
+location, and when they were first and last seen.
+
+**Order counts and lifetime value are not stored.** They are computed from
+`purchase_log` whenever you ask, so a retried webhook cannot inflate someone's
+totals and the numbers can never drift out of sync with the log. `/customer`
+and `findCustomer()` do the arithmetic on demand.
+
+Profiles are keyed by Shopify customer id when there is one, and by lowercased
+email otherwise — guest checkouts often have an email and no customer record.
+Updates keep the latest non-null value per field, so a later order missing a
+name never blanks one you already had.
+
+```bash
+npm run rebuild-customers   # re-derive every profile from the log
+```
+
+Profiles are derived data, so that is always safe to run — after enabling them
+on an existing log, or any time you suspect drift.
+
+### Erasing someone
+
+```bash
+npm run forget-customer -- jane@example.com --dry-run
+npm run forget-customer -- jane@example.com
+```
+
+Deletes the profile and strips customer, email, phone and address fields from
+every stored payload. **Order rows stay** — the sale happened and your revenue
+figures are unaffected — but the person behind them is gone.
+
+You are storing real names, emails, phone numbers and addresses. Keep the
+Discord channel private, and if you take orders from the EU or California,
+know that deletion requests apply to this database as well as to Shopify.
+
+## Logging everything
+
+`purchase_log` records every topic you subscribe to, not just orders. To log
+the full picture:
+
+```
+SHOPIFY_TOPICS=orders/paid,orders/cancelled,orders/fulfilled,refunds/create,disputes/create,customers/create,checkouts/create
+```
+
+Which field holds the order id depends on the topic — `orders/*` carry it in
+`id`, while refunds, disputes and fulfilments carry it in `order_id`, and
+`customers/*` are about no order at all. `orderIdFor()` handles that; reading
+`id` blindly would file a refund under an order that does not exist.
+
+Slash command invocations are logged too, in `command_log`: who ran what, with
+which options, whether it succeeded, and how long it took.
+
+```sql
+SELECT command, invoker, ok, duration_ms, ran_at
+  FROM command_log ORDER BY ran_at DESC LIMIT 20;
+```
+
 ## The purchase log
 
 Every verified delivery becomes one row in `purchase_log`:
@@ -368,7 +433,7 @@ its own row — batching only affects what Discord shows.
 ## Development
 
 ```bash
-npm test        # 96 tests; the database-backed ones skip without Postgres
+npm test        # 122 tests; the database-backed ones skip without Postgres
 npm run dev     # restarts on file changes
 ```
 
@@ -399,6 +464,8 @@ Test files run serially — the database-backed suites share one table.
 | `scripts/replay-pending.js` | Re-send notifications that never reached Discord |
 | `scripts/export-sellers.js` | Export sales by product or vendor |
 | `scripts/register-commands.js` | Register/list/clear slash commands |
+| `scripts/rebuild-customers.js` | Re-derive profiles from the log |
+| `scripts/forget-customer.js` | Erase one customer, keeping the sale |
 
 Two ordering rules the code depends on:
 

@@ -104,20 +104,36 @@ export function createServer(config, { store, log = console, send: deliver = sen
       return;
     }
 
-    const result = await handler({
-      store,
-      queue,
-      config,
-      options: optionsOf(interaction),
-      invoker: invokerOf(interaction),
-    });
+    const options = optionsOf(interaction);
+    const invoker = invokerOf(interaction);
+    const started = Date.now();
 
-    if (result?.file) {
-      await followUpWithFile(config.discordApplicationId, token, result.message, result.file);
-    } else {
-      await followUp(config.discordApplicationId, token, result);
+    try {
+      const result = await handler({ store, queue, config, options, invoker });
+
+      if (result?.file) {
+        await followUpWithFile(config.discordApplicationId, token, result.message, result.file);
+      } else {
+        await followUp(config.discordApplicationId, token, result);
+      }
+
+      await store
+        .logCommand({ command: name, invoker, options, ok: true, durationMs: Date.now() - started })
+        .catch(() => {});
+      log.info(`[command] /${name} by ${invoker.name} (${Date.now() - started}ms)`);
+    } catch (error) {
+      await store
+        .logCommand({
+          command: name,
+          invoker,
+          options,
+          ok: false,
+          error: error.message,
+          durationMs: Date.now() - started,
+        })
+        .catch(() => {});
+      throw error;
     }
-    log.info(`[command] /${name} by ${invokerOf(interaction).name}`);
   }
 
   async function handleInteractions(req, res) {
@@ -161,7 +177,8 @@ export function createServer(config, { store, log = console, send: deliver = sen
 
     // Acknowledge inside Discord's 3 second window, then do the work.
     const name = interaction.data?.name;
-    const quiet = name === 'view_queue' || name === 'search_order';
+    // These answer privately — ops noise, or personal data.
+    const quiet = ['view_queue', 'search_order', 'customer', 'diagnose', 'last_received', 'escalations'].includes(name);
     json(res, 200, {
       type: RESPONSE.DEFERRED,
       data: quiet ? { flags: EPHEMERAL } : {},
@@ -236,6 +253,13 @@ export function createServer(config, { store, log = console, send: deliver = sen
       log.info(`[webhook] ${topic} ${webhookId} already recorded, skipping notification`);
       return;
     }
+
+    // Profile upsert is deliberately after the ack and outside the durability
+    // guarantee: it is derived data, rebuildable from the log at any time, so
+    // a failure here must not cost us the purchase record.
+    store
+      .upsertCustomer({ shopDomain, order })
+      .catch((error) => log.error(`[customer] profile upsert failed: ${error.message}`));
 
     queue.push({ order, topic, shopDomain, rowId: record.id });
   };

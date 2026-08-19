@@ -260,10 +260,247 @@ export async function escalateOrder({ store, config, options, invoker }) {
   return message;
 }
 
+/** /escalations — everything currently flagged, oldest first. */
+export async function escalations({ store }) {
+  const rows = await store.openEscalations(20);
+
+  if (!rows.length) {
+    return {
+      ...embed([], { title: 'No open escalations', color: COLORS.good }),
+      flags: EPHEMERAL,
+    };
+  }
+
+  const lines = rows.map((row) => {
+    const when = Math.floor(new Date(row.escalated_at).getTime() / 1000);
+    const ref = row.reference_code ? ` \`${row.reference_code}\`` : '';
+    const note = row.escalation_note ? ` — ${row.escalation_note}` : '';
+    return `• **${row.order_name || '(unnamed)'}**${ref} <t:${when}:R> by ${row.escalated_by || 'unknown'}${note}`;
+  });
+
+  return embed([], {
+    title: `${rows.length} open escalation${rows.length === 1 ? '' : 's'}`,
+    color: COLORS.warn,
+    description: truncate(lines.join('\n'), 4096),
+    footer: 'Oldest first. Clear one with /resolve_order',
+  });
+}
+
+/** /resolve_order — clears an escalation. The inverse of /escalate_order. */
+export async function resolveOrder({ store, options, invoker }) {
+  const query = options.order_number;
+  const row = await store.findOrder(query);
+
+  if (!row) {
+    return {
+      ...embed([], {
+        title: `No order matching "${query}"`,
+        color: COLORS.warn,
+        description: 'Try the order number, the reference code, or the Shopify order id.',
+      }),
+      flags: EPHEMERAL,
+    };
+  }
+
+  const resolved = await store.resolveEscalation(row.id, { by: invoker.name, note: options.note });
+
+  if (!resolved) {
+    return {
+      ...embed([], {
+        title: `${row.order_name || query} was not escalated`,
+        color: COLORS.info,
+        description: 'Nothing to resolve. `/escalations` lists what is currently open.',
+      }),
+      flags: EPHEMERAL,
+    };
+  }
+
+  const fields = [
+    { name: 'Order', value: resolved.order_name || query, inline: true },
+    { name: 'Resolved by', value: invoker.name, inline: true },
+  ];
+  if (options.note) fields.push({ name: 'Note', value: truncate(options.note, 1024), inline: false });
+
+  return embed(fields, { title: 'Escalation resolved', color: COLORS.good });
+}
+
+/** /last_received — proves Shopify is still reaching us. */
+export async function lastReceived({ store, config }) {
+  const last = await store.lastReceived();
+
+  if (!last) {
+    return {
+      ...embed([], {
+        title: 'Nothing received yet',
+        color: COLORS.warn,
+        description:
+          'No webhook has ever reached this app. Check the subscription with ' +
+          '`npm run list-webhooks`, and that the callback URL points here.',
+      }),
+      flags: EPHEMERAL,
+    };
+  }
+
+  const seconds = Math.floor(new Date(last.received_at).getTime() / 1000);
+  const hoursAgo = (Date.now() - new Date(last.received_at).getTime()) / 3_600_000;
+
+  // Silence is the dangerous failure: a disabled webhook subscription looks
+  // exactly like a quiet sales day.
+  const stale = hoursAgo > 24;
+
+  return {
+    ...embed(
+      [
+        { name: 'Last event', value: last.topic, inline: true },
+        { name: 'Order', value: last.order_name || '—', inline: true },
+        { name: 'When', value: `<t:${seconds}:R>`, inline: true },
+      ],
+      {
+        title: stale ? 'Nothing received in over 24 hours' : 'Shopify is reaching us',
+        color: stale ? COLORS.warn : COLORS.good,
+        description: stale
+          ? 'That may just be a quiet day — or the webhook subscription may have ' +
+            'been disabled after repeated delivery failures. `npm run list-webhooks` confirms.'
+          : undefined,
+      }
+    ),
+    flags: EPHEMERAL,
+  };
+}
+
+/** /diagnose — one command answering "is this actually wired up?". */
+export async function diagnose({ store, queue, config }) {
+  const checks = [];
+  let worst = COLORS.good;
+
+  const note = (ok, label, detail) => {
+    checks.push(`${ok ? '✅' : '⚠️'} **${label}** — ${detail}`);
+    if (!ok) worst = COLORS.warn;
+  };
+
+  // Database
+  let counts = [];
+  try {
+    counts = await store.topicCounts(null);
+    note(true, 'Database', 'reachable, schema current');
+  } catch (error) {
+    note(false, 'Database', error.message);
+    return embed([], { title: 'Diagnostics', color: COLORS.bad, description: checks.join('\n') });
+  }
+
+  // Shopify reaching us
+  const last = await store.lastReceived();
+  if (!last) {
+    note(false, 'Shopify webhooks', 'nothing ever received — check the subscription');
+  } else {
+    const hoursAgo = (Date.now() - new Date(last.received_at).getTime()) / 3_600_000;
+    const when = `<t:${Math.floor(new Date(last.received_at).getTime() / 1000)}:R>`;
+    note(hoursAgo <= 24, 'Shopify webhooks', `last ${last.topic} ${when}`);
+  }
+
+  // Delivery health
+  const pending = await store.pendingCount();
+  note(pending === 0, 'Discord delivery', pending === 0 ? 'nothing pending' : `${pending} recorded but not announced — run \`npm run replay\``);
+  note(queue.dropped === 0, 'Queue', `depth ${queue.depth}, dropped ${queue.dropped} this run`);
+
+  // Escalations
+  const open = await store.openEscalations(1);
+  note(true, 'Escalations', open.length ? `${open.length}+ open, see \`/escalations\`` : 'none open');
+
+  // Profiles
+  const customers = await store.customerCount();
+  note(true, 'Customer profiles', `${customers} recorded`);
+
+  // Config
+  note(Boolean(config.shopDomain), 'Shop lock', config.shopDomain || 'not set — accepts any shop that passes HMAC');
+  note(Boolean(config.discordApplicationId), 'Slash commands', config.discordApplicationId ? 'configured' : 'not configured');
+
+  const topics = counts.length
+    ? counts.map((row) => `\`${row.topic}\` ${row.n}`).join(' · ')
+    : 'none yet';
+
+  return {
+    ...embed([{ name: 'Topics logged', value: truncate(topics, 1024), inline: false }], {
+      title: 'Diagnostics',
+      color: worst,
+      description: checks.join('\n'),
+      footer: config.shopDomain || undefined,
+    }),
+    flags: EPHEMERAL,
+  };
+}
+
+/** /customer — profile and order history for one person. */
+export async function customer({ store, options, config }) {
+  const query = options.query;
+  const found = await store.findCustomer(query);
+
+  if (!found) {
+    return {
+      ...embed([], {
+        title: `No customer matching "${query}"`,
+        color: COLORS.warn,
+        description:
+          'Try their email address or Shopify customer id. Profiles are built ' +
+          'from orders received since this app started running.',
+      }),
+      flags: EPHEMERAL,
+    };
+  }
+
+  const name = [found.first_name, found.last_name].filter(Boolean).join(' ') || '(no name on file)';
+  const stats = found.stats || {};
+  const orders = Number(stats.orders) || 0;
+  const spend = Number(stats.spend) || 0;
+  const currency = stats.currency || 'USD';
+
+  const fields = [
+    { name: 'Orders', value: String(orders), inline: true },
+    { name: 'Lifetime value', value: formatMoney(spend, currency) ?? '—', inline: true },
+  ];
+  if (orders > 0) {
+    fields.push({ name: 'Average order', value: formatMoney(spend / orders, currency) ?? '—', inline: true });
+  }
+  if (found.email) fields.push({ name: 'Email', value: found.email, inline: false });
+
+  const location = [found.city, found.province, found.country].filter(Boolean).join(', ');
+  if (location) fields.push({ name: 'Location', value: location, inline: true });
+
+  if (stats.first_order_at) {
+    fields.push({
+      name: 'First order',
+      value: `<t:${Math.floor(new Date(stats.first_order_at).getTime() / 1000)}:R>`,
+      inline: true,
+    });
+  }
+  if (stats.last_order_at) {
+    fields.push({
+      name: 'Last order',
+      value: `<t:${Math.floor(new Date(stats.last_order_at).getTime() / 1000)}:R>`,
+      inline: true,
+    });
+  }
+
+  return {
+    ...embed(fields, {
+      title: name,
+      color: orders > 1 ? COLORS.good : COLORS.info,
+      footer: config.shopDomain || undefined,
+    }),
+    // Customer records are personal data; keep them out of the public channel.
+    flags: EPHEMERAL,
+  };
+}
+
 export const COMMANDS = {
   daily_summary: dailySummary,
   search_order: searchOrder,
   export: exportSellers,
   view_queue: viewQueue,
   escalate_order: escalateOrder,
+  resolve_order: resolveOrder,
+  escalations,
+  last_received: lastReceived,
+  diagnose,
+  customer,
 };

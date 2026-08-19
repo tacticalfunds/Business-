@@ -98,6 +98,43 @@ const COMMANDS = [
       },
     ],
   },
+  {
+    name: 'resolve_order',
+    description: 'Clear an escalation on an order',
+    options: [
+      {
+        name: 'order_number',
+        description: 'Order number (1042), reference code (A36CF), or Shopify id',
+        type: OPTION.STRING,
+        required: true,
+      },
+      { name: 'note', description: 'What was done about it', type: OPTION.STRING, required: false },
+    ],
+  },
+  {
+    name: 'escalations',
+    description: 'List orders currently flagged for follow-up',
+  },
+  {
+    name: 'last_received',
+    description: 'When Shopify last sent us anything',
+  },
+  {
+    name: 'diagnose',
+    description: 'Check every part of the pipeline is working',
+  },
+  {
+    name: 'customer',
+    description: 'Look up a customer profile and their order history',
+    options: [
+      {
+        name: 'query',
+        description: 'Email address or Shopify customer id',
+        type: OPTION.STRING,
+        required: true,
+      },
+    ],
+  },
 ];
 
 const base = guildId
