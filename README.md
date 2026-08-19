@@ -46,11 +46,12 @@ Discord delivery happens after the ack, through a single-worker queue. A
 notification that fails is logged and left pending; `npm run replay` sends it
 later. Losing a notification is cosmetic. Losing a purchase record is not.
 
-There is no Discord bot user and no gateway connection — no token to keep
-alive, and no bot that can go offline. The tradeoff is that the app can only
-post messages, not read them or respond to commands. If you later want slash
-commands (`/sales today`), that needs a real bot; the formatting, storage and
-webhook-handling code here carries straight over.
+Notifications go out through a Discord webhook — no gateway connection, no
+token to keep alive for the part that matters most.
+
+Slash commands are optional on top. Turning them on registers a Discord
+application so the same service can answer questions about the log. They add
+credentials to manage, so the app runs perfectly well without them.
 
 The only dependency is the Postgres driver.
 
@@ -135,6 +136,53 @@ within a second. To test the real path end to end, place a live order using
 Shopify's [Bogus Gateway](https://help.shopify.com/en/manual/payments/shopify-payments/testing-shopify-payments)
 test card, or use **Send test notification** on the Shopify webhook page.
 
+## Slash commands
+
+Optional. Without them the app just posts notifications; with them it answers
+questions about the purchase log.
+
+| Command | |
+| --- | --- |
+| `/daily_summary` | Orders, revenue, average and best sellers since midnight UTC |
+| `/search_order <number>` | Look up one order — accepts `1042`, `#1042` or the Shopify id |
+| `/export [group_by] [days]` | Sales as a CSV attachment, by product or vendor |
+| `/view_queue` | Delivery backlog, purchases not yet announced, open escalations |
+| `/escalate_order <number> [reason]` | Flag an order for follow-up and ping the team |
+
+`/search_order` and `/view_queue` answer privately (only you see them).
+`/escalate_order` is deliberately public and pings `DISCORD_ESCALATION_ROLE_ID`
+— escalating is a request for someone else to act.
+
+Every command reads Postgres, not the Shopify API, so they answer in one query
+and cost no Admin API quota.
+
+### Setting them up
+
+1. **https://discord.com/developers/applications → New Application**
+2. **General Information** → copy **Application ID** and **Public Key** into
+   `.env` as `DISCORD_APPLICATION_ID` and `DISCORD_PUBLIC_KEY`
+3. **Bot → Reset Token** → copy into `DISCORD_BOT_TOKEN`
+4. **OAuth2 → URL Generator** → scope `applications.commands` → open the
+   generated URL to add it to your server
+5. Register the commands:
+
+```bash
+npm run register-commands -- --guild <your server id>   # instant
+npm run register-commands                               # global, up to 1h
+npm run list-commands
+```
+
+6. Deploy the app, then set **General Information → Interactions Endpoint URL**
+   to `https://your-app.example.com/interactions` and save.
+
+Step 6 only saves if your app is already running and reachable — Discord sends
+a signed probe plus deliberately invalid ones, and refuses the URL unless the
+bad ones get a 401. That check is `src/interactions.js`.
+
+Escalating an order records `escalated_at`, `escalated_by` and
+`escalation_note` on the row, so `/view_queue` and `/search_order` both show
+it afterwards. Nothing is sent to Shopify — this is a flag for your team.
+
 ## Deploying
 
 The app is a single stateless HTTP service on `$PORT` with a `/health`
@@ -168,6 +216,11 @@ that cold-starts slowly can quietly cost you notifications.
 | `MAX_LINE_ITEMS` | no | `10` | Products listed before collapsing |
 | `DISCORD_MENTION_ROLE_ID` | no | — | Role to ping on each order |
 | `SHOPIFY_TOPICS` | no | `orders/paid` | Topics `register-webhooks` subscribes to |
+| `DISCORD_APPLICATION_ID` | no | — | Enables slash commands |
+| `DISCORD_PUBLIC_KEY` | no | — | Verifies interactions; blank disables the endpoint |
+| `DISCORD_BOT_TOKEN` | no | — | Used by `register-commands` |
+| `INTERACTIONS_PATH` | no | `/interactions` | Path Discord posts commands to |
+| `DISCORD_ESCALATION_ROLE_ID` | no | — | Role pinged by `/escalate_order` |
 | `PUBLIC_URL` | no | — | Used by `register-webhooks` |
 | `SHOPIFY_ADMIN_TOKEN` | no | — | Used by `register-webhooks` |
 
@@ -255,6 +308,8 @@ its own row — batching only affects what Discord shows.
 - If `SHOPIFY_STORE_DOMAIN` is set, deliveries claiming to be from any other
   shop are rejected.
 - Messages set `allowed_mentions` so a crafted order note can never `@everyone`.
+- Slash command requests are verified with Ed25519 over (timestamp + raw body),
+  so only Discord can invoke them.
 - Retried deliveries are de-duplicated by webhook ID for an hour, so a slow
   response doesn't produce duplicate messages.
 - Order data includes customer names and email addresses. Post it to a private
@@ -265,7 +320,7 @@ its own row — batching only affects what Discord shows.
 ## Development
 
 ```bash
-npm test        # 40 tests; the 18 database-backed ones skip without Postgres
+npm test        # 82 tests; the database-backed ones skip without Postgres
 npm run dev     # restarts on file changes
 ```
 
@@ -284,12 +339,17 @@ Test files run serially — the database-backed suites share one table.
 | `src/server.js` | HTTP handling, signature check, persist-then-ack |
 | `src/store.js` | Postgres purchase log and durable de-duplication |
 | `src/queue.js` | Single-worker delivery queue with burst batching |
+| `src/interactions.js` | Ed25519 verification and Discord follow-up replies |
+| `src/commands.js` | The five slash commands |
+| `src/csv.js` | RFC 4180 CSV writer |
 | `src/shopify.js` | HMAC verification |
 | `src/format.js` | Shopify order → Discord embed, and burst summaries |
 | `src/discord.js` | Delivery with rate-limit and 5xx retries |
 | `scripts/register-webhooks.js` | Subscribe/list webhooks via the Admin API |
 | `scripts/send-test-order.js` | Fire a signed fake order at a running app |
 | `scripts/replay-pending.js` | Re-send notifications that never reached Discord |
+| `scripts/export-sellers.js` | Export sales by product or vendor |
+| `scripts/register-commands.js` | Register/list/clear slash commands |
 
 Two ordering rules the code depends on:
 

@@ -3,6 +3,18 @@ import { verifyShopifyHmac } from './shopify.js';
 import { buildDiscordMessage, buildBatchMessage } from './format.js';
 import { sendToDiscord } from './discord.js';
 import { createQueue } from './queue.js';
+import { COMMANDS } from './commands.js';
+import {
+  INTERACTION,
+  RESPONSE,
+  EPHEMERAL,
+  publicKeyFromHex,
+  verifyInteractionSignature,
+  optionsOf,
+  invokerOf,
+  followUp,
+  followUpWithFile,
+} from './interactions.js';
 
 const MAX_BODY_BYTES = 2 * 1024 * 1024; // Shopify order payloads are well under this.
 
@@ -60,12 +72,118 @@ export function createServer(config, { store, log = console, send: deliver = sen
     },
   });
 
+  // Slash commands are optional; without a public key the endpoint is off.
+  const interactionsKey = config.discordPublicKey
+    ? publicKeyFromHex(config.discordPublicKey)
+    : null;
+
+  function json(res, status, body) {
+    const payload = JSON.stringify(body);
+    res.writeHead(status, {
+      'content-type': 'application/json',
+      'content-length': Buffer.byteLength(payload),
+    });
+    res.end(payload);
+  }
+
+  /**
+   * Runs a command after its interaction has been acknowledged. Discord allows
+   * 3 seconds to acknowledge and 15 minutes to follow up, so every command
+   * defers first and answers here.
+   */
+  async function runCommand(interaction) {
+    const name = interaction.data?.name;
+    const handler = COMMANDS[name];
+    const token = interaction.token;
+
+    if (!handler) {
+      await followUp(config.discordApplicationId, token, {
+        content: `Unknown command \`/${name}\`.`,
+        flags: EPHEMERAL,
+      });
+      return;
+    }
+
+    const result = await handler({
+      store,
+      queue,
+      config,
+      options: optionsOf(interaction),
+      invoker: invokerOf(interaction),
+    });
+
+    if (result?.file) {
+      await followUpWithFile(config.discordApplicationId, token, result.message, result.file);
+    } else {
+      await followUp(config.discordApplicationId, token, result);
+    }
+    log.info(`[command] /${name} by ${invokerOf(interaction).name}`);
+  }
+
+  async function handleInteractions(req, res) {
+    if (req.method !== 'POST') return send(res, 405, 'Method not allowed');
+    if (!interactionsKey) return send(res, 404, 'Slash commands are not configured');
+
+    let rawBody;
+    try {
+      rawBody = await readRawBody(req);
+    } catch (error) {
+      return send(res, error.statusCode || 400, 'Bad request');
+    }
+
+    // Discord probes a new endpoint with deliberately invalid signatures and
+    // will not enable it unless those are rejected with a 401.
+    const valid = verifyInteractionSignature(
+      rawBody,
+      req.headers['x-signature-ed25519'],
+      req.headers['x-signature-timestamp'],
+      interactionsKey
+    );
+    if (!valid) {
+      log.warn('[interaction] rejected: bad signature');
+      return send(res, 401, 'invalid request signature');
+    }
+
+    let interaction;
+    try {
+      interaction = JSON.parse(rawBody.toString('utf8'));
+    } catch {
+      return send(res, 400, 'Invalid JSON');
+    }
+
+    if (interaction.type === INTERACTION.PING) {
+      return json(res, 200, { type: RESPONSE.PONG });
+    }
+
+    if (interaction.type !== INTERACTION.COMMAND) {
+      return json(res, 200, { type: RESPONSE.PONG });
+    }
+
+    // Acknowledge inside Discord's 3 second window, then do the work.
+    const name = interaction.data?.name;
+    const quiet = name === 'view_queue' || name === 'search_order';
+    json(res, 200, {
+      type: RESPONSE.DEFERRED,
+      data: quiet ? { flags: EPHEMERAL } : {},
+    });
+
+    runCommand(interaction).catch(async (error) => {
+      log.error(`[command] /${name} failed: ${error.stack || error.message}`);
+      await followUp(config.discordApplicationId, interaction.token, {
+        content: `\`/${name}\` failed: ${error.message}`,
+        flags: EPHEMERAL,
+      }).catch(() => {});
+    });
+  }
+
   const handler = async (req, res) => {
     const url = new URL(req.url, `http://${req.headers.host || 'localhost'}`);
 
     if (req.method === 'GET' && (url.pathname === '/health' || url.pathname === '/')) {
       return send(res, 200, `ok queue=${queue.depth}`);
     }
+
+    if (url.pathname === config.interactionsPath) return handleInteractions(req, res);
 
     if (url.pathname !== config.path) return send(res, 404, 'Not found');
     if (req.method !== 'POST') return send(res, 405, 'Method not allowed');

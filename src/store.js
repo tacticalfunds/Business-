@@ -30,8 +30,16 @@ const SCHEMA = `
     received_at   TIMESTAMPTZ NOT NULL DEFAULT now(),
     notified_at   TIMESTAMPTZ,
     payload       JSONB       NOT NULL,
-    raw_body      TEXT        NOT NULL
+    raw_body      TEXT        NOT NULL,
+    escalated_at    TIMESTAMPTZ,
+    escalated_by    TEXT,
+    escalation_note TEXT
   );
+
+  -- Added after the first release; harmless on a fresh install.
+  ALTER TABLE purchase_log ADD COLUMN IF NOT EXISTS escalated_at    TIMESTAMPTZ;
+  ALTER TABLE purchase_log ADD COLUMN IF NOT EXISTS escalated_by    TEXT;
+  ALTER TABLE purchase_log ADD COLUMN IF NOT EXISTS escalation_note TEXT;
 
   CREATE INDEX IF NOT EXISTS purchase_log_received_at_idx ON purchase_log (received_at DESC);
   CREATE INDEX IF NOT EXISTS purchase_log_order_id_idx    ON purchase_log (order_id);
@@ -211,6 +219,69 @@ export function createStore(pool) {
         [since, until]
       );
       return result.rows;
+    },
+
+    /**
+     * Finds one order by whatever the user typed: "#1042", "1042", or the
+     * numeric Shopify order id. Returns the most recent matching delivery.
+     */
+    async findOrder(query) {
+      const trimmed = String(query || '').trim().replace(/^#/, '');
+      if (!trimmed) return null;
+
+      const asNumber = /^\d+$/.test(trimmed) ? Number(trimmed) : null;
+      const result = await pool.query(
+        `SELECT id, topic, shop_domain, order_id, order_name, total_price,
+                currency, received_at, notified_at, escalated_at, escalated_by,
+                escalation_note, payload
+           FROM purchase_log
+          WHERE order_name = $1
+             OR order_name = '#' || $1
+             OR ($2::bigint IS NOT NULL AND order_id = $2::bigint)
+          ORDER BY (topic = 'orders/paid') DESC, received_at DESC
+          LIMIT 1`,
+        [trimmed, asNumber]
+      );
+      return result.rows[0] || null;
+    },
+
+    /** Flags an order for follow-up. Returns the updated row, or null. */
+    async escalate(rowId, { by, note }) {
+      const result = await pool.query(
+        `UPDATE purchase_log
+            SET escalated_at = now(), escalated_by = $2, escalation_note = $3
+          WHERE id = $1
+          RETURNING id, order_name, escalated_at, escalated_by, escalation_note`,
+        [rowId, by || null, note || null]
+      );
+      return result.rows[0] || null;
+    },
+
+    /** Orders flagged for follow-up and not yet cleared. */
+    async escalations(limit = 25) {
+      const result = await pool.query(
+        `SELECT order_name, escalated_at, escalated_by, escalation_note
+           FROM purchase_log
+          WHERE escalated_at IS NOT NULL
+          ORDER BY escalated_at DESC
+          LIMIT $1`,
+        [limit]
+      );
+      return result.rows;
+    },
+
+    /** How many recorded purchases are still waiting on a Discord message. */
+    async pendingCount() {
+      const result = await pool.query(
+        'SELECT count(*)::int AS n FROM purchase_log WHERE notified_at IS NULL'
+      );
+      return result.rows[0].n;
+    },
+
+    /** Best sellers for a digest. */
+    async topProducts(since, limit = 5) {
+      const rows = await this.productSales({ since });
+      return rows.slice(0, limit);
     },
 
     async close() {

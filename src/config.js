@@ -80,5 +80,13 @@ export function loadConfig(env = process.env) {
 
     // Backlog depth at which per-order messages collapse into one summary.
     batchThreshold: Number(env.BATCH_THRESHOLD || 10),
+
+    // Slash commands. Optional — without these the app still posts order
+    // notifications, it just does not answer commands.
+    discordApplicationId: env.DISCORD_APPLICATION_ID?.trim() || '',
+    discordPublicKey: env.DISCORD_PUBLIC_KEY?.trim() || '',
+    discordBotToken: env.DISCORD_BOT_TOKEN?.trim() || '',
+    interactionsPath: env.INTERACTIONS_PATH || '/interactions',
+    escalationRoleId: env.DISCORD_ESCALATION_ROLE_ID?.trim() || '',
   };
 }

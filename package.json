@@ -15,7 +15,9 @@
     "list-webhooks": "node scripts/register-webhooks.js --list",
     "send-test": "node scripts/send-test-order.js",
     "replay": "node scripts/replay-pending.js",
-    "export": "node scripts/export-sellers.js"
+    "export": "node scripts/export-sellers.js",
+    "register-commands": "node scripts/register-commands.js",
+    "list-commands": "node scripts/register-commands.js --list"
   },
   "dependencies": {
     "pg": "^8.23.0"
