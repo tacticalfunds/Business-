@@ -1,3 +1,5 @@
+import { referenceFor } from './reference.js';
+
 /**
  * Turns a Shopify order webhook payload into a Discord message body.
  * Shopify's REST order payload is loosely typed and fields go missing
@@ -153,6 +155,12 @@ export function buildDiscordMessage(order, opts = {}) {
   const orderName = order.name || (order.order_number ? `#${order.order_number}` : `#${order.id ?? ''}`);
 
   const fields = [];
+
+  // Short reference code for this order, e.g. A36CF. Shopify still owns the
+  // real order number; this is a compact handle for talking about an order in
+  // chat and for /search_order.
+  const reference = referenceFor(order.id);
+  if (reference) fields.push({ name: 'Ref', value: `\`${reference}\``, inline: true });
   const total = orderTotal(order);
   if (total) fields.push({ name: 'Total', value: total, inline: true });
 

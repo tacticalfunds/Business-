@@ -46,7 +46,7 @@ const COMMANDS = [
     options: [
       {
         name: 'order_number',
-        description: 'Order number, e.g. 1042 or #1042',
+        description: 'Order number (1042), reference code (A36CF), or Shopify id',
         type: OPTION.STRING,
         required: true,
       },
@@ -86,7 +86,7 @@ const COMMANDS = [
     options: [
       {
         name: 'order_number',
-        description: 'Order number, e.g. 1042 or #1042',
+        description: 'Order number (1042), reference code (A36CF), or Shopify id',
         type: OPTION.STRING,
         required: true,
       },

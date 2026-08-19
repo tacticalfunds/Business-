@@ -79,8 +79,9 @@ export async function searchOrder({ store, config, options }) {
         title: `No order matching "${query}"`,
         color: COLORS.warn,
         description:
-          'Nothing in the purchase log matches that. The log only covers orders ' +
-          'received since this app started running — older orders are in the Shopify admin.',
+          'Nothing matches that. Try the order number (`1042`), the reference ' +
+          'code (`A36CF`), or the Shopify order id. The log only covers orders ' +
+          'received since this app started running — older ones are in the Shopify admin.',
       }),
       flags: EPHEMERAL,
     };

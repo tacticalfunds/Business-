@@ -216,3 +216,37 @@ test('an escalated order shows as escalated in /search_order', options, async ()
   const message = await run('search_order', { options: { order_number: '12' } });
   assert.match(field(message, 'Escalated').value, /by Sam — fraud check/);
 });
+
+test('/search_order finds an order by its reference code', options, async () => {
+  const { reference } = await log({
+    id: 5678901234567,
+    name: '#1042',
+    total_price: '128.50',
+    line_items: [item('Cap', 1, '128.50')],
+  });
+
+  assert.match(reference, /^[A-Z]\d\d[A-Z]{2}$/);
+
+  const message = await run('search_order', { options: { order_number: reference } });
+  assert.match(message.embeds[0].title, /#1042/);
+
+  const lower = await run('search_order', { options: { order_number: reference.toLowerCase() } });
+  assert.match(lower.embeds[0].title, /#1042/, 'lookup is case insensitive');
+});
+
+test('both deliveries of one order share a reference code', options, async () => {
+  const order = { id: 4242, name: '#4242', total_price: '10.00', line_items: [item('Cap', 1, '10.00')] };
+  const created = await log(order, 'orders/create');
+  const paid = await log(order, 'orders/paid');
+
+  assert.equal(created.reference, paid.reference);
+
+  const message = await run('search_order', { options: { order_number: created.reference } });
+  assert.match(message.embeds[0].title, /Order paid/, 'prefers the paid delivery');
+});
+
+test('the notification carries the reference code', options, async () => {
+  await log({ id: 777, name: '#777', total_price: '10.00', line_items: [item('Cap', 1, '10.00')] });
+  const message = await run('search_order', { options: { order_number: '777' } });
+  assert.match(field(message, 'Ref').value, /^`[A-Z]\d\d[A-Z]{2}`$/);
+});

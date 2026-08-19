@@ -235,6 +235,53 @@ Subscribing to both gives you two messages per order. `orders/cancelled`,
 `orders/fulfilled` and `refunds/create` are also formatted (with their own
 colours) if you want them.
 
+## Order reference codes
+
+Every order gets a short code in the format `[letter][digit][digit][letter][letter]`
+— e.g. `A36CF` — shown as **Ref** on each notification and accepted by
+`/search_order` and `/escalate_order`.
+
+**Shopify still owns the real order number.** Shopify assigns `#1001`, `#1002`
+and only lets you put a prefix or suffix around that counter — no app can
+replace it with an arbitrary format, and customers, emails and support all
+still use it. The reference code is a compact handle this system adds on top,
+useful for saying "check A36CF" in chat without pasting a long id.
+
+### Why they aren't random
+
+The format allows **26 × 10 × 10 × 26 × 26 = 1,757,600** codes. That sounds
+like plenty, and picking randomly out of it would still be a mistake:
+
+| Orders issued | Chance two share a random code |
+| --- | --- |
+| 189 | 1% |
+| 600 | ~10% |
+| 1,561 | 50% |
+
+That's the birthday paradox — collisions scale with the square root of the
+space, not the space. So codes are instead a bijective function of the Shopify
+order id: multiply by a constant coprime to 1,757,600, then encode. Distinct
+orders cannot produce the same code, and `test/reference.test.js` proves it by
+generating all 1,757,600 and asserting they're distinct.
+
+The multiplier exists so consecutive orders don't get consecutive codes —
+otherwise anyone who saw two of them could read off your order volume.
+
+### Capacity
+
+The space wraps after 1,757,600 orders. How long that takes:
+
+| Orders/day | Codes last |
+| --- | --- |
+| 50 | 96 years |
+| 200 | 24 years |
+| 2,880 | 1.7 years |
+
+At high volume this is a real horizon, not a theoretical one. Adding one letter
+(`[letter][digit][digit][letter][letter][letter]`) multiplies capacity by 26,
+to 45.7 million — change `PLACES` and `TOTAL_CODES` in `src/reference.js` if you
+get there. Codes already issued would change, so do it deliberately.
+
 ## The purchase log
 
 Every verified delivery becomes one row in `purchase_log`:
@@ -242,6 +289,7 @@ Every verified delivery becomes one row in `purchase_log`:
 | Column | |
 | --- | --- |
 | `webhook_id` | Unique. This is what de-duplicates Shopify's retries. |
+| `reference_code` | Short code (`A36CF`). Not unique — both deliveries of one order share it. |
 | `topic`, `shop_domain` | Which event, which store |
 | `order_id`, `order_name`, `total_price`, `currency` | Extracted for querying |
 | `payload` | Parsed order as `JSONB` — queryable |
@@ -320,7 +368,7 @@ its own row — batching only affects what Discord shows.
 ## Development
 
 ```bash
-npm test        # 82 tests; the database-backed ones skip without Postgres
+npm test        # 96 tests; the database-backed ones skip without Postgres
 npm run dev     # restarts on file changes
 ```
 
@@ -342,6 +390,7 @@ Test files run serially — the database-backed suites share one table.
 | `src/interactions.js` | Ed25519 verification and Discord follow-up replies |
 | `src/commands.js` | The five slash commands |
 | `src/csv.js` | RFC 4180 CSV writer |
+| `src/reference.js` | Short order reference codes (`A36CF`) |
 | `src/shopify.js` | HMAC verification |
 | `src/format.js` | Shopify order → Discord embed, and burst summaries |
 | `src/discord.js` | Delivery with rate-limit and 5xx retries |

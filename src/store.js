@@ -1,4 +1,5 @@
 import pg from 'pg';
+import { referenceFor, isReference } from './reference.js';
 
 /**
  * Durable purchase log.
@@ -33,17 +34,22 @@ const SCHEMA = `
     raw_body      TEXT        NOT NULL,
     escalated_at    TIMESTAMPTZ,
     escalated_by    TEXT,
-    escalation_note TEXT
+    escalation_note TEXT,
+    reference_code  TEXT
   );
 
   -- Added after the first release; harmless on a fresh install.
   ALTER TABLE purchase_log ADD COLUMN IF NOT EXISTS escalated_at    TIMESTAMPTZ;
   ALTER TABLE purchase_log ADD COLUMN IF NOT EXISTS escalated_by    TEXT;
   ALTER TABLE purchase_log ADD COLUMN IF NOT EXISTS escalation_note TEXT;
+  ALTER TABLE purchase_log ADD COLUMN IF NOT EXISTS reference_code  TEXT;
 
   CREATE INDEX IF NOT EXISTS purchase_log_received_at_idx ON purchase_log (received_at DESC);
   CREATE INDEX IF NOT EXISTS purchase_log_order_id_idx    ON purchase_log (order_id);
   CREATE INDEX IF NOT EXISTS purchase_log_topic_idx       ON purchase_log (topic, received_at DESC);
+  -- Not unique on purpose: one order logged under both orders/create and
+  -- orders/paid is two rows that share a reference code, which is correct.
+  CREATE INDEX IF NOT EXISTS purchase_log_reference_idx    ON purchase_log (reference_code);
 `;
 
 /**
@@ -106,10 +112,11 @@ export function createStore(pool) {
       const result = await pool.query(
         `INSERT INTO purchase_log
            (webhook_id, topic, shop_domain, order_id, order_name,
-            total_price, currency, order_created_at, payload, raw_body)
-         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)
+            total_price, currency, order_created_at, payload, raw_body,
+            reference_code)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)
          ON CONFLICT (webhook_id) DO NOTHING
-         RETURNING id`,
+         RETURNING id, reference_code`,
         [
           webhookId || null,
           topic,
@@ -121,11 +128,18 @@ export function createStore(pool) {
           timestamp(order.created_at || order.processed_at),
           JSON.stringify(order),
           rawBody.toString('utf8'),
+          // Derived from the Shopify order id, so both deliveries of the same
+          // order carry the same code.
+          referenceFor(num(order.id)),
         ]
       );
 
-      if (result.rowCount === 0) return { stored: false, id: null };
-      return { stored: true, id: result.rows[0].id };
+      if (result.rowCount === 0) return { stored: false, id: null, reference: null };
+      return {
+        stored: true,
+        id: result.rows[0].id,
+        reference: result.rows[0].reference_code,
+      };
     },
 
     /** Marks a row as successfully announced in Discord. Best-effort. */
@@ -230,17 +244,19 @@ export function createStore(pool) {
       if (!trimmed) return null;
 
       const asNumber = /^\d+$/.test(trimmed) ? Number(trimmed) : null;
+      const asReference = isReference(trimmed) ? trimmed.toUpperCase() : null;
       const result = await pool.query(
         `SELECT id, topic, shop_domain, order_id, order_name, total_price,
                 currency, received_at, notified_at, escalated_at, escalated_by,
-                escalation_note, payload
+                escalation_note, reference_code, payload
            FROM purchase_log
           WHERE order_name = $1
              OR order_name = '#' || $1
              OR ($2::bigint IS NOT NULL AND order_id = $2::bigint)
+             OR ($3::text IS NOT NULL AND reference_code = $3::text)
           ORDER BY (topic = 'orders/paid') DESC, received_at DESC
           LIMIT 1`,
-        [trimmed, asNumber]
+        [trimmed, asNumber, asReference]
       );
       return result.rows[0] || null;
     },
