@@ -377,6 +377,54 @@ SELECT item->>'title' AS product, sum((item->>'quantity')::int) AS units
  GROUP BY 1 ORDER BY 2 DESC LIMIT 10;
 ```
 
+### The full transaction ledger
+
+Every order, every line item — who bought it, where it shipped, what it was,
+its SKU and product id, and what it cost.
+
+```bash
+npm run ledger -- --out ledger.txt              # readable document
+npm run ledger -- --format csv --out ledger.csv # spreadsheet
+npm run ledger -- --format jsonl --out l.jsonl  # one JSON object per line
+npm run ledger -- --days 30 --out last-month.txt
+npm run ledger -- --since 2026-01-01 --until 2026-04-01
+npm run ledger -- --redact --out ledger-anon.csv
+```
+
+The `.txt` form is a document you can read top to bottom:
+
+```
+────────────────────────────────────────────────────────────────────
+ #4000       Ref U59EM   2026-08-19 14:02:11 UTC   orders/paid
+────────────────────────────────────────────────────────────────────
+ Customer   Jane Doe <jane@example.com>
+ Phone      +1-512-555-0142
+ Location   Austin, TX, US
+ Channel    Shop app
+ Status     paid / fulfilled
+
+  QTY  PRODUCT                    SKU        VENDOR      UNIT   DISC    TOTAL
+    2  Tactical Cap – Black       CAP-BLK    Acme       34.00   5.00    63.00
+    1  Field Notebook             NB-A5      Field Co   34.00   0.00    34.00
+                                                 ORDER TOTAL   97.00 USD
+```
+
+CSV and JSONL are one row **per line item**, with 29 columns: timestamps, order
+number, reference code, Shopify order id, topic, shop, channel, financial and
+fulfillment status, customer name/email/phone/id, ship city/province/country,
+product, variant, SKU, product id, variant id, vendor, quantity, unit price,
+line discount, line total, order total, currency.
+
+Orders logged under both `orders/create` and `orders/paid` appear once. Rows are
+streamed in keyset-paginated pages, so the log can be far larger than memory.
+
+> **This file contains personal data** — every customer's name, email, phone and
+> shipping address in one place. Treat it like a credentials dump: don't commit
+> it, don't email it around, delete it when you're done. `--redact` drops the
+> identifying fields and keeps the commercial ones, giving you a copy that is
+> safe to share. Ledger filenames are gitignored, but that only helps if you keep
+> the default names.
+
 ### Exporting what sold
 
 ```bash
@@ -433,7 +481,7 @@ its own row — batching only affects what Discord shows.
 ## Development
 
 ```bash
-npm test        # 122 tests; the database-backed ones skip without Postgres
+npm test        # 136 tests; the database-backed ones skip without Postgres
 npm run dev     # restarts on file changes
 ```
 
@@ -456,6 +504,7 @@ Test files run serially — the database-backed suites share one table.
 | `src/commands.js` | The five slash commands |
 | `src/csv.js` | RFC 4180 CSV writer |
 | `src/reference.js` | Short order reference codes (`A36CF`) |
+| `src/ledger.js` | Line-item ledger records, CSV and text rendering |
 | `src/shopify.js` | HMAC verification |
 | `src/format.js` | Shopify order → Discord embed, and burst summaries |
 | `src/discord.js` | Delivery with rate-limit and 5xx retries |
@@ -466,6 +515,7 @@ Test files run serially — the database-backed suites share one table.
 | `scripts/register-commands.js` | Register/list/clear slash commands |
 | `scripts/rebuild-customers.js` | Re-derive profiles from the log |
 | `scripts/forget-customer.js` | Erase one customer, keeping the sale |
+| `scripts/export-ledger.js` | Full transaction ledger as txt, CSV or JSONL |
 
 Two ordering rules the code depends on:
 

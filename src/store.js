@@ -343,6 +343,40 @@ export function createStore(pool) {
       return { removed: removed.rowCount, scrubbed: scrubbed.rowCount };
     },
 
+    /**
+     * One page of orders for the ledger export, de-duplicated and in arrival
+     * order.
+     *
+     * De-duplication runs over the whole window first, then the result is
+     * paginated by the chosen row's id. Filtering by id before DISTINCT ON
+     * would let a later page pick a different row for an order whose preferred
+     * copy had already scrolled past.
+     *
+     * Keyset pagination rather than OFFSET, so cost does not climb as the log
+     * grows and a concurrent insert cannot shift the window under us.
+     */
+    async ordersAfter({ afterId = 0, limit = 500, since = null, until = null } = {}) {
+      const result = await pool.query(
+        `WITH distinct_orders AS (
+           SELECT DISTINCT ON (order_id)
+                  id, order_id, order_name, total_price, currency, payload,
+                  received_at, reference_code, topic, shop_domain
+             FROM purchase_log
+            WHERE topic IN ('orders/paid', 'orders/create')
+              AND order_id IS NOT NULL
+              AND received_at >= $1
+              AND ($2::timestamptz IS NULL OR received_at < $2::timestamptz)
+            ORDER BY order_id, (topic = 'orders/paid') DESC, received_at ASC
+         )
+         SELECT * FROM distinct_orders
+          WHERE id > $3
+          ORDER BY id ASC
+          LIMIT $4`,
+        [since || new Date(0).toISOString(), until, afterId, limit]
+      );
+      return result.rows;
+    },
+
     /** Records a slash command invocation. */
     async logCommand({ command, invoker, options, ok, error, durationMs }) {
       await pool.query(

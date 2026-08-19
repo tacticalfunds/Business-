@@ -4,3 +4,10 @@ node_modules/
 !.env.example
 *.log
 .DS_Store
+
+# Transaction ledgers contain customer names, emails, phones and addresses.
+ledger*.txt
+ledger*.csv
+ledger*.jsonl
+*.ledger
+sellers*.csv
