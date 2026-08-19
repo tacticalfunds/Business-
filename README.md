@@ -211,6 +211,25 @@ SELECT item->>'title' AS product, sum((item->>'quantity')::int) AS units
  GROUP BY 1 ORDER BY 2 DESC LIMIT 10;
 ```
 
+### Exporting what sold
+
+```bash
+npm run export                                    # every product ever sold, CSV
+npm run export -- --by vendor                     # group by vendor
+npm run export -- --days 30 --out sellers.csv     # last 30 days, to a file
+npm run export -- --since 2026-01-01 --until 2026-04-01
+npm run export -- --format json                   # JSON instead
+npm run export -- --bom                           # UTF-8 BOM, for Excel
+```
+
+Columns: product (or vendor), vendor, sku, units, gross, discounts, net,
+orders, currency, first/last sold. `net` is price x quantity minus that line's
+discount, which is what Shopify shows as the line total.
+
+If you subscribe to both `orders/create` and `orders/paid`, each order is in
+the log twice. The export collapses those to one row per order — otherwise
+every revenue figure would be doubled.
+
 ### If Discord misses something
 
 ```bash

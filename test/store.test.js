@@ -125,9 +125,11 @@ test('tracks which rows have been announced', options, async () => {
 });
 
 test('summarises revenue over a window', options, async () => {
-  await store.record(delivery({ webhookId: 'a', order: { total_price: '10.00' } }));
-  await store.record(delivery({ webhookId: 'b', order: { total_price: '20.50' } }));
-  await store.record(delivery({ webhookId: 'c', topic: 'orders/cancelled', order: { total_price: '99.00' } }));
+  // Distinct order ids: summary() de-duplicates by order, so reusing one id
+  // across three fixtures would collapse them into a single order.
+  await store.record(delivery({ webhookId: 'a', order: { id: 1, total_price: '10.00' } }));
+  await store.record(delivery({ webhookId: 'b', order: { id: 2, total_price: '20.50' } }));
+  await store.record(delivery({ webhookId: 'c', topic: 'orders/cancelled', order: { id: 3, total_price: '99.00' } }));
 
   const summary = await store.summary(new Date(Date.now() - 60_000).toISOString());
   assert.equal(summary.orders, 2, 'cancellations are not revenue');

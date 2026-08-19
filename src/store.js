@@ -38,6 +38,25 @@ const SCHEMA = `
   CREATE INDEX IF NOT EXISTS purchase_log_topic_idx       ON purchase_log (topic, received_at DESC);
 `;
 
+/**
+ * Collapses the log to one row per order. A store subscribed to both
+ * orders/create and orders/paid logs each order twice; aggregates that ignore
+ * that report double the revenue. Prefers the orders/paid copy, then the
+ * earliest received. $1 is the inclusive start, $2 the exclusive end (nullable).
+ */
+const DISTINCT_ORDERS_CTE = `
+  WITH distinct_orders AS (
+    SELECT DISTINCT ON (order_id)
+           order_id, order_name, total_price, currency, payload, received_at
+      FROM purchase_log
+     WHERE topic IN ('orders/paid', 'orders/create')
+       AND order_id IS NOT NULL
+       AND received_at >= $1
+       AND ($2::timestamptz IS NULL OR received_at < $2::timestamptz)
+     ORDER BY order_id, (topic = 'orders/paid') DESC, received_at ASC
+  )
+`;
+
 function num(value) {
   // Number(null) and Number('') are both 0, which would quietly turn a missing
   // order id or price into a real zero. Absent must stay absent.
@@ -120,18 +139,78 @@ export function createStore(pool) {
       return result.rows;
     },
 
+    /**
+     * One row per order, de-duplicated.
+     *
+     * Subscribing to both orders/create and orders/paid records the same order
+     * twice under different webhook ids. Every aggregate has to collapse those
+     * or revenue doubles. orders/paid wins when both are present.
+     */
+    distinctOrdersCte: DISTINCT_ORDERS_CTE,
+
     /** Totals for a digest, e.g. since midnight. */
-    async summary(since) {
+    async summary(since, until = null) {
       const result = await pool.query(
-        `SELECT count(*)::int              AS orders,
+        `${DISTINCT_ORDERS_CTE}
+         SELECT count(*)::int                AS orders,
                 coalesce(sum(total_price),0) AS revenue,
-                max(currency)              AS currency
-           FROM purchase_log
-          WHERE received_at >= $1
-            AND topic IN ('orders/paid','orders/create')`,
-        [since]
+                max(currency)                AS currency
+           FROM distinct_orders`,
+        [since, until]
       );
       return result.rows[0];
+    },
+
+    /**
+     * Everything sold in a window, grouped by product or by vendor.
+     * Line-item revenue is price × quantity minus that line's discount, which
+     * is what Shopify shows as the line total.
+     */
+    async productSales({ since, until = null, groupBy = 'product' } = {}) {
+      if (!['product', 'vendor'].includes(groupBy)) {
+        throw new Error(`groupBy must be "product" or "vendor", got "${groupBy}"`);
+      }
+
+      const grouping =
+        groupBy === 'vendor'
+          ? `coalesce(nullif(btrim(item->>'vendor'), ''), '(no vendor)')`
+          : `coalesce(nullif(btrim(item->>'title'), ''), '(untitled)')`;
+
+      const extraColumns =
+        groupBy === 'product'
+          ? `, coalesce(nullif(btrim(max(item->>'vendor')), ''), '') AS vendor,
+               coalesce(nullif(btrim(max(item->>'sku')), ''), '')    AS sku`
+          : '';
+
+      const result = await pool.query(
+        `${DISTINCT_ORDERS_CTE},
+         items AS (
+           SELECT o.order_id,
+                  o.currency,
+                  o.received_at,
+                  item,
+                  coalesce((item->>'quantity')::numeric, 0)       AS quantity,
+                  coalesce((item->>'price')::numeric, 0)          AS unit_price,
+                  coalesce((item->>'total_discount')::numeric, 0) AS discount
+             FROM distinct_orders o,
+                  jsonb_array_elements(coalesce(o.payload->'line_items', '[]'::jsonb)) AS item
+         )
+         SELECT ${grouping}                                      AS name
+                ${extraColumns},
+                sum(quantity)::bigint                            AS units,
+                round(sum(quantity * unit_price), 2)             AS gross,
+                round(sum(discount), 2)                          AS discounts,
+                round(sum(quantity * unit_price - discount), 2)  AS net,
+                count(DISTINCT order_id)::int                    AS orders,
+                max(currency)                                    AS currency,
+                min(received_at)                                 AS first_sold,
+                max(received_at)                                 AS last_sold
+           FROM items
+          GROUP BY 1
+          ORDER BY units DESC, net DESC, name ASC`,
+        [since, until]
+      );
+      return result.rows;
     },
 
     async close() {
