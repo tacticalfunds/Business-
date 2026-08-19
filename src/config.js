@@ -38,9 +38,11 @@ export function loadConfig(env = process.env) {
   const missing = [];
   const discordWebhookUrl = env.DISCORD_WEBHOOK_URL?.trim();
   const shopifyWebhookSecret = env.SHOPIFY_WEBHOOK_SECRET?.trim();
+  const databaseUrl = env.DATABASE_URL?.trim();
 
   if (!discordWebhookUrl) missing.push('DISCORD_WEBHOOK_URL');
   if (!shopifyWebhookSecret) missing.push('SHOPIFY_WEBHOOK_SECRET');
+  if (!databaseUrl) missing.push('DATABASE_URL');
   if (missing.length) {
     throw new Error(
       `Missing required environment variable(s): ${missing.join(', ')}. ` +
@@ -66,5 +68,17 @@ export function loadConfig(env = process.env) {
     showCustomer: bool(env.SHOW_CUSTOMER, true),
     maxLineItems: Number(env.MAX_LINE_ITEMS || 10),
     mentionRoleId: env.DISCORD_MENTION_ROLE_ID?.trim() || '',
+
+    // Durable purchase log. Written before the webhook is acknowledged, so a
+    // write failure lets Shopify redeliver instead of silently losing a sale.
+    databaseUrl,
+    // Managed Postgres (Railway, Render, Fly, Heroku) terminates TLS with a
+    // certificate the container does not have a CA for; sslmode=require in the
+    // URL or DATABASE_SSL=true relaxes verification for that hop.
+    databaseSsl: bool(env.DATABASE_SSL, /[?&]sslmode=require/.test(databaseUrl)),
+    databasePoolSize: Number(env.DATABASE_POOL_SIZE || 5),
+
+    // Backlog depth at which per-order messages collapse into one summary.
+    batchThreshold: Number(env.BATCH_THRESHOLD || 10),
   };
 }

@@ -2,8 +2,9 @@ FROM node:22-alpine
 
 WORKDIR /app
 
-# No dependencies to install — the app runs on the Node standard library.
-COPY package.json ./
+COPY package.json package-lock.json ./
+RUN npm ci --omit=dev
+
 COPY src ./src
 COPY scripts ./scripts
 

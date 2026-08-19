@@ -1,7 +1,8 @@
 import http from 'node:http';
-import { verifyShopifyHmac, createDedupe } from './shopify.js';
-import { buildDiscordMessage } from './format.js';
+import { verifyShopifyHmac } from './shopify.js';
+import { buildDiscordMessage, buildBatchMessage } from './format.js';
 import { sendToDiscord } from './discord.js';
+import { createQueue } from './queue.js';
 
 const MAX_BODY_BYTES = 2 * 1024 * 1024; // Shopify order payloads are well under this.
 
@@ -28,14 +29,42 @@ function send(res, status, body = '') {
   res.end(body);
 }
 
-export function createServer(config, { log = console, send: deliver = sendToDiscord } = {}) {
-  const dedupe = createDedupe();
+export function createServer(config, { store, log = console, send: deliver = sendToDiscord } = {}) {
+  if (!store) throw new Error('createServer requires a store');
+
+  const queue = createQueue({
+    batchThreshold: config.batchThreshold,
+    log,
+    async deliver({ order, topic, shopDomain, rowId }) {
+      const message = buildDiscordMessage(order, {
+        topic,
+        shopDomain: shopDomain || config.shopDomain,
+        showCustomer: config.showCustomer,
+        maxLineItems: config.maxLineItems,
+        mentionRoleId: config.mentionRoleId,
+      });
+      const ok = await deliver(config.discordWebhookUrl, message, { log });
+      if (ok) await store.markNotified(rowId).catch(() => {});
+      log.info(`[deliver] ${topic} ${order.name || order.id || ''} -> ${ok ? 'ok' : 'FAILED'}`);
+    },
+    async deliverBatch(items) {
+      const message = buildBatchMessage(
+        items.map((item) => item.order),
+        { shopDomain: config.shopDomain }
+      );
+      const ok = await deliver(config.discordWebhookUrl, message, { log });
+      if (ok) {
+        await Promise.all(items.map((item) => store.markNotified(item.rowId).catch(() => {})));
+      }
+      log.info(`[deliver] batch of ${items.length} -> ${ok ? 'ok' : 'FAILED'}`);
+    },
+  });
 
   const handler = async (req, res) => {
     const url = new URL(req.url, `http://${req.headers.host || 'localhost'}`);
 
     if (req.method === 'GET' && (url.pathname === '/health' || url.pathname === '/')) {
-      return send(res, 200, 'ok');
+      return send(res, 200, `ok queue=${queue.depth}`);
     }
 
     if (url.pathname !== config.path) return send(res, 404, 'Not found');
@@ -70,33 +99,36 @@ export function createServer(config, { log = console, send: deliver = sendToDisc
       return send(res, 400, 'Invalid JSON');
     }
 
-    // Shopify expects a 2xx within 5 seconds or it retries the delivery, so
-    // acknowledge first and talk to Discord afterwards.
+    // Persist BEFORE acknowledging. Shopify retries a non-2xx for up to 48
+    // hours, so a failed write must not be acked — that retry is the only
+    // thing standing between a database blip and a lost purchase record.
+    let record;
+    try {
+      record = await store.record({ webhookId, topic, shopDomain, order, rawBody });
+    } catch (error) {
+      log.error(`[webhook] could not record purchase, asking Shopify to retry: ${error.message}`);
+      return send(res, 500, 'Could not record purchase');
+    }
+
+    // Now it is safe to ack. Shopify expects a 2xx within 5 seconds and
+    // Discord can be slower than that, so delivery happens off the response.
     send(res, 200, 'ok');
 
-    if (!dedupe.check(webhookId)) {
-      log.info(`[webhook] ${topic} ${webhookId} already handled, skipping`);
+    if (!record.stored) {
+      log.info(`[webhook] ${topic} ${webhookId} already recorded, skipping notification`);
       return;
     }
 
-    const message = buildDiscordMessage(order, {
-      topic,
-      shopDomain: shopDomain || config.shopDomain,
-      showCustomer: config.showCustomer,
-      maxLineItems: config.maxLineItems,
-      mentionRoleId: config.mentionRoleId,
-    });
-
-    const delivered = await deliver(config.discordWebhookUrl, message, { log });
-    log.info(
-      `[webhook] ${topic} ${order.name || order.id || ''} -> Discord ${delivered ? 'ok' : 'FAILED'}`
-    );
+    queue.push({ order, topic, shopDomain, rowId: record.id });
   };
 
-  return http.createServer((req, res) => {
+  const server = http.createServer((req, res) => {
     handler(req, res).catch((error) => {
       log.error(`[server] unhandled error: ${error.stack || error.message}`);
       if (!res.headersSent) send(res, 500, 'Internal error');
     });
   });
+
+  server.queue = queue;
+  return server;
 }

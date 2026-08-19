@@ -10,9 +10,13 @@
   "scripts": {
     "start": "node src/index.js",
     "dev": "node --watch src/index.js",
-    "test": "node --test test/*.test.js",
+    "test": "node --test --test-concurrency=1 test/*.test.js",
     "register-webhooks": "node scripts/register-webhooks.js",
     "list-webhooks": "node scripts/register-webhooks.js --list",
-    "send-test": "node scripts/send-test-order.js"
+    "send-test": "node scripts/send-test-order.js",
+    "replay": "node scripts/replay-pending.js"
+  },
+  "dependencies": {
+    "pg": "^8.23.0"
   }
 }

@@ -27,20 +27,32 @@ tell them apart at a glance.
 
 ## How it works
 
-Shopify fires a webhook at your server when an order is paid. The server checks
-the request really came from Shopify, formats it, and posts it to a Discord
-webhook URL.
+Shopify fires a webhook when an order is paid. The app verifies the request
+really came from Shopify, **writes it to Postgres**, acknowledges Shopify, and
+then queues a Discord message.
 
 ```
-Shopify ──(signed webhook)──► this app ──(HTTPS POST)──► Discord channel
+Shopify ──(signed webhook)──► verify ──► Postgres ──► 200 OK to Shopify
+                                            │
+                                            └──► queue ──► Discord channel
 ```
 
-There is no Discord bot user, no gateway connection and no dependencies — just
-the Node standard library. That means nothing to `npm install`, no token to
-keep alive, and no bot that can go offline. The tradeoff is that the app can
-only post messages, not read them or respond to commands. If you later want
-slash commands (`/sales today`), that needs a real bot; the formatting and
+The ordering is the important part. Shopify retries any delivery that doesn't
+return 2xx, for up to 48 hours — so the purchase is recorded *before* the ack.
+If the database is unreachable the app returns 500 and Shopify redelivers
+later. Nothing Shopify considers delivered is missing from your log.
+
+Discord delivery happens after the ack, through a single-worker queue. A
+notification that fails is logged and left pending; `npm run replay` sends it
+later. Losing a notification is cosmetic. Losing a purchase record is not.
+
+There is no Discord bot user and no gateway connection — no token to keep
+alive, and no bot that can go offline. The tradeoff is that the app can only
+post messages, not read them or respond to commands. If you later want slash
+commands (`/sales today`), that needs a real bot; the formatting, storage and
 webhook-handling code here carries straight over.
+
+The only dependency is the Postgres driver.
 
 ## Setup
 
@@ -58,8 +70,19 @@ own or ask an admin.
 cp .env.example .env
 ```
 
-Fill in `DISCORD_WEBHOOK_URL` and `SHOPIFY_WEBHOOK_SECRET` (see step 3 for the
-secret). Everything else has a working default.
+Fill in `DISCORD_WEBHOOK_URL`, `SHOPIFY_WEBHOOK_SECRET` (step 3), and
+`DATABASE_URL`. Everything else has a working default.
+
+Any Postgres works. Locally:
+
+```bash
+createdb shopify_discord
+# DATABASE_URL=postgresql://localhost:5432/shopify_discord
+```
+
+Railway, Render, Fly and Heroku all provision one and set `DATABASE_URL` for
+you. The table is created automatically on first start — there is no separate
+migration step.
 
 ### 3. Get the Shopify secret and register the webhook
 
@@ -134,6 +157,10 @@ that cold-starts slowly can quietly cost you notifications.
 | --- | --- | --- | --- |
 | `DISCORD_WEBHOOK_URL` | yes | — | Where messages are posted |
 | `SHOPIFY_WEBHOOK_SECRET` | yes | — | Verifies webhooks are really from Shopify |
+| `DATABASE_URL` | yes | — | Postgres connection string for the purchase log |
+| `DATABASE_SSL` | no | auto | Force TLS; auto-detected from `sslmode=require` |
+| `DATABASE_POOL_SIZE` | no | `5` | Postgres connection pool size |
+| `BATCH_THRESHOLD` | no | `10` | Queue depth at which messages collapse into a summary |
 | `PORT` | no | `3000` | Listen port |
 | `WEBHOOK_PATH` | no | `/webhooks/shopify` | Path Shopify posts to |
 | `SHOPIFY_STORE_DOMAIN` | no | — | Locks to one shop; adds admin links |
@@ -155,6 +182,52 @@ Subscribing to both gives you two messages per order. `orders/cancelled`,
 `orders/fulfilled` and `refunds/create` are also formatted (with their own
 colours) if you want them.
 
+## The purchase log
+
+Every verified delivery becomes one row in `purchase_log`:
+
+| Column | |
+| --- | --- |
+| `webhook_id` | Unique. This is what de-duplicates Shopify's retries. |
+| `topic`, `shop_domain` | Which event, which store |
+| `order_id`, `order_name`, `total_price`, `currency` | Extracted for querying |
+| `payload` | Parsed order as `JSONB` — queryable |
+| `raw_body` | The exact bytes Shopify sent — the audit copy |
+| `received_at`, `notified_at` | When it arrived; when Discord confirmed it |
+
+Both `payload` and `raw_body` are kept on purpose. `JSONB` normalises key order
+and numeric formatting, which makes it great to query and wrong as an audit
+record. Postgres compresses both.
+
+```sql
+-- revenue today
+SELECT count(*), sum(total_price) FROM purchase_log
+ WHERE received_at >= date_trunc('day', now()) AND topic = 'orders/paid';
+
+-- best sellers this week
+SELECT item->>'title' AS product, sum((item->>'quantity')::int) AS units
+  FROM purchase_log, jsonb_array_elements(payload->'line_items') AS item
+ WHERE received_at >= now() - interval '7 days'
+ GROUP BY 1 ORDER BY 2 DESC LIMIT 10;
+```
+
+### If Discord misses something
+
+```bash
+npm run replay -- --dry-run   # what is pending
+npm run replay                # send it
+```
+
+Rows with `notified_at IS NULL` were recorded but never announced — a Discord
+outage, a bad webhook URL, a crash mid-burst. The orders were never at risk.
+
+### Bursts
+
+During a product drop the queue can build a backlog. Past `BATCH_THRESHOLD`
+waiting items, they collapse into one summary message ("25 orders, $2,140, top
+product X") instead of draining individually. Every order is still recorded as
+its own row — batching only affects what Discord shows.
+
 ## Security notes
 
 - Every request is verified with an HMAC-SHA256 signature over the raw request
@@ -173,20 +246,40 @@ colours) if you want them.
 ## Development
 
 ```bash
-npm test        # 22 tests, no network required
+npm test        # 40 tests; the 18 database-backed ones skip without Postgres
 npm run dev     # restarts on file changes
 ```
 
+To run the full suite, point it at a scratch database:
+
+```bash
+createdb shopify_test
+TEST_DATABASE_URL=postgresql://localhost:5432/shopify_test npm test
+```
+
+Test files run serially — the database-backed suites share one table.
+
 | File | Responsibility |
 | --- | --- |
-| `src/index.js` | Startup, config validation, graceful shutdown |
-| `src/server.js` | HTTP handling, signature check, dedupe, 200-then-deliver |
-| `src/shopify.js` | HMAC verification and the dedupe cache |
-| `src/format.js` | Shopify order → Discord embed |
+| `src/index.js` | Startup, migration, graceful drain on shutdown |
+| `src/server.js` | HTTP handling, signature check, persist-then-ack |
+| `src/store.js` | Postgres purchase log and durable de-duplication |
+| `src/queue.js` | Single-worker delivery queue with burst batching |
+| `src/shopify.js` | HMAC verification |
+| `src/format.js` | Shopify order → Discord embed, and burst summaries |
 | `src/discord.js` | Delivery with rate-limit and 5xx retries |
 | `scripts/register-webhooks.js` | Subscribe/list webhooks via the Admin API |
 | `scripts/send-test-order.js` | Fire a signed fake order at a running app |
+| `scripts/replay-pending.js` | Re-send notifications that never reached Discord |
 
-The server answers Shopify with `200` *before* posting to Discord. Shopify
-retries anything that doesn't respond within 5 seconds, and Discord can be
-slower than that.
+Two ordering rules the code depends on:
+
+1. **Persist before acking.** Shopify's retry is the safety net for a database
+   blip; acking first throws it away.
+2. **Ack before notifying.** Shopify retries anything slower than 5 seconds and
+   Discord can exceed that, so delivery happens off the response.
+
+Deliveries drain through one worker rather than concurrently. When Discord
+rate-limits, backpressure then applies to everything behind it automatically —
+concurrent senders would all read the same `retry_after`, wake together, and
+collide.

@@ -210,3 +210,67 @@ export function buildDiscordMessage(order, opts = {}) {
   }
   return message;
 }
+
+/**
+ * Collapses a backlog of orders into a single message. Used when the delivery
+ * queue is deeper than the batch threshold — during a product drop, one
+ * "12 orders, $1,430" message is more useful than twelve pings, and it keeps
+ * delivery well inside Discord's per-channel rate limit.
+ */
+export function buildBatchMessage(orders, opts = {}) {
+  const { shopDomain = '', maxLineItems = 5 } = opts;
+
+  let revenue = 0;
+  let currency = null;
+  const productCounts = new Map();
+
+  for (const order of orders) {
+    const amount = Number(order.total_price ?? order.current_total_price);
+    if (Number.isFinite(amount)) revenue += amount;
+    currency ||= order.currency;
+
+    for (const item of order.line_items || []) {
+      const qty = Number(item.quantity) || 0;
+      productCounts.set(item.title, (productCounts.get(item.title) || 0) + qty);
+    }
+  }
+
+  const top = [...productCounts.entries()]
+    .sort((a, b) => b[1] - a[1])
+    .slice(0, maxLineItems)
+    .map(([title, qty]) => `• ${qty} × ${title}`)
+    .join('\n');
+
+  const fields = [
+    { name: 'Orders', value: String(orders.length), inline: true },
+  ];
+
+  const total = formatMoney(revenue, currency);
+  if (total) fields.push({ name: 'Revenue', value: total, inline: true });
+
+  const average = formatMoney(revenue / orders.length, currency);
+  if (average) fields.push({ name: 'Average', value: average, inline: true });
+
+  if (top) fields.push({ name: 'Top products', value: truncate(top, LIMITS.fieldValue), inline: false });
+
+  const names = orders
+    .map((order) => order.name)
+    .filter(Boolean);
+  if (names.length) {
+    fields.push({
+      name: 'Included',
+      value: truncate(names.join(', '), LIMITS.fieldValue),
+      inline: false,
+    });
+  }
+
+  const embed = {
+    title: `${orders.length} orders`,
+    color: COLORS.paid,
+    fields,
+    timestamp: new Date().toISOString(),
+  };
+  if (shopDomain) embed.footer = { text: truncate(shopDomain, LIMITS.footer) };
+
+  return { embeds: [embed], allowed_mentions: { parse: [] } };
+}
