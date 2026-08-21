@@ -57,6 +57,18 @@ The only dependency is the Postgres driver.
 
 ## Setup
 
+At any point, this tells you what is still missing:
+
+```bash
+npm run doctor
+```
+
+It checks your `.env`, the database, the Discord webhook, the Shopify
+subscription and the registered slash commands, and prints what to fix. It is
+read-only — it never posts to your channel and never changes anything in
+Shopify.
+
+
 ### 1. Create the Discord webhook
 
 In Discord: **Server Settings → Integrations → Webhooks → New Webhook**. Pick
@@ -111,6 +123,8 @@ npm run list-webhooks       # confirm what is registered
 ### 4. Run it
 
 ```bash
+npm install     # one dependency: the Postgres driver
+npm run doctor  # confirm everything is wired up
 npm start
 ```
 
@@ -516,6 +530,7 @@ Test files run serially — the database-backed suites share one table.
 | `scripts/rebuild-customers.js` | Re-derive profiles from the log |
 | `scripts/forget-customer.js` | Erase one customer, keeping the sale |
 | `scripts/export-ledger.js` | Full transaction ledger as txt, CSV or JSONL |
+| `scripts/doctor.js` | Check config, database, Discord and Shopify wiring |
 
 Two ordering rules the code depends on:
 
