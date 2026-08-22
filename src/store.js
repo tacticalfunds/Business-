@@ -37,7 +37,11 @@ const SCHEMA = `
     escalated_by    TEXT,
     escalation_note TEXT,
     reference_code  TEXT,
-    fulfillment_type TEXT
+    fulfillment_type TEXT,
+    is_test         BOOLEAN NOT NULL DEFAULT false,
+    shipped_at      TIMESTAMPTZ,
+    shipped_by      TEXT,
+    tracking_number TEXT
   );
 
   -- Added after the first release; harmless on a fresh install.
@@ -46,6 +50,10 @@ const SCHEMA = `
   ALTER TABLE purchase_log ADD COLUMN IF NOT EXISTS escalation_note TEXT;
   ALTER TABLE purchase_log ADD COLUMN IF NOT EXISTS reference_code   TEXT;
   ALTER TABLE purchase_log ADD COLUMN IF NOT EXISTS fulfillment_type TEXT;
+  ALTER TABLE purchase_log ADD COLUMN IF NOT EXISTS is_test         BOOLEAN NOT NULL DEFAULT false;
+  ALTER TABLE purchase_log ADD COLUMN IF NOT EXISTS shipped_at      TIMESTAMPTZ;
+  ALTER TABLE purchase_log ADD COLUMN IF NOT EXISTS shipped_by      TEXT;
+  ALTER TABLE purchase_log ADD COLUMN IF NOT EXISTS tracking_number TEXT;
 
   CREATE INDEX IF NOT EXISTS purchase_log_received_at_idx ON purchase_log (received_at DESC);
   CREATE INDEX IF NOT EXISTS purchase_log_order_id_idx    ON purchase_log (order_id);
@@ -108,6 +116,7 @@ const DISTINCT_ORDERS_CTE = `
       FROM purchase_log
      WHERE topic IN ('orders/paid', 'orders/create')
        AND order_id IS NOT NULL
+       AND NOT is_test
        AND received_at >= $1
        AND ($2::timestamptz IS NULL OR received_at < $2::timestamptz)
      ORDER BY order_id, (topic = 'orders/paid') DESC, received_at ASC
@@ -181,13 +190,13 @@ export function createStore(pool) {
      *   stored:false means this webhook_id was already recorded — a Shopify
      *   retry — and the caller should not notify Discord again.
      */
-    async record({ webhookId, topic, shopDomain, order, rawBody }) {
+    async record({ webhookId, topic, shopDomain, order, rawBody, isTest = false }) {
       const result = await pool.query(
         `INSERT INTO purchase_log
            (webhook_id, topic, shop_domain, order_id, order_name,
             total_price, currency, order_created_at, payload, raw_body,
-            reference_code, fulfillment_type)
-         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)
+            reference_code, fulfillment_type, is_test)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)
          ON CONFLICT (webhook_id) DO NOTHING
          RETURNING id, reference_code`,
         [
@@ -207,6 +216,7 @@ export function createStore(pool) {
           // Only meaningful for orders; a refund or customer event has no
           // fulfillment of its own.
           isOrderTopic(topic) ? classifyFulfillment(order).type : null,
+          Boolean(isTest),
         ]
       );
 
@@ -371,6 +381,7 @@ export function createStore(pool) {
              FROM purchase_log
             WHERE topic IN ('orders/paid', 'orders/create')
               AND order_id IS NOT NULL
+              AND NOT is_test
               AND received_at >= $1
               AND ($2::timestamptz IS NULL OR received_at < $2::timestamptz)
             ORDER BY order_id, (topic = 'orders/paid') DESC, received_at ASC
@@ -382,6 +393,48 @@ export function createStore(pool) {
         [since || new Date(0).toISOString(), until, afterId, limit]
       );
       return result.rows;
+    },
+
+    /** Marks an order as shipped, with who did it and any tracking number. */
+    async markShipped(rowId, { by, tracking }) {
+      const result = await pool.query(
+        `UPDATE purchase_log
+            SET shipped_at = now(), shipped_by = $2, tracking_number = $3
+          WHERE id = $1 AND shipped_at IS NULL
+          RETURNING id, order_name, reference_code, shipped_at, tracking_number`,
+        [rowId, by || null, tracking || null]
+      );
+      return result.rows[0] || null;
+    },
+
+    /** The packing queue: orders needing shipping that have not gone out. */
+    async unshipped(limit = 25) {
+      const result = await pool.query(
+        `SELECT DISTINCT ON (order_id)
+                id, order_id, order_name, reference_code, total_price, currency,
+                received_at, is_test
+           FROM purchase_log
+          WHERE topic IN ('orders/paid', 'orders/create')
+            AND order_id IS NOT NULL
+            AND fulfillment_type = 'shipping'
+            AND shipped_at IS NULL
+          ORDER BY order_id, (topic = 'orders/paid') DESC, received_at ASC
+          LIMIT $1`,
+        [limit]
+      );
+      // Oldest first: those have been waiting longest.
+      return result.rows.sort((a, b) => new Date(a.received_at) - new Date(b.received_at));
+    },
+
+    /** Removes every test order. Real orders are never touched. */
+    async clearTests() {
+      const result = await pool.query('DELETE FROM purchase_log WHERE is_test');
+      return result.rowCount;
+    },
+
+    async testCount() {
+      const result = await pool.query('SELECT count(*)::int AS n FROM purchase_log WHERE is_test');
+      return result.rows[0].n;
     },
 
     /** Records a slash command invocation. */
@@ -414,7 +467,9 @@ export function createStore(pool) {
     async lastReceived() {
       const result = await pool.query(
         `SELECT topic, order_name, reference_code, received_at
-           FROM purchase_log ORDER BY received_at DESC LIMIT 1`
+           FROM purchase_log
+          WHERE NOT is_test
+          ORDER BY received_at DESC LIMIT 1`
       );
       return result.rows[0] || null;
     },
@@ -512,6 +567,7 @@ export function createStore(pool) {
              FROM purchase_log
             WHERE topic IN ('orders/paid', 'orders/create')
               AND order_id IS NOT NULL
+              AND NOT is_test
               AND received_at >= $1
               AND ($2::timestamptz IS NULL OR received_at < $2::timestamptz)
             ORDER BY order_id, (topic = 'orders/paid') DESC, received_at ASC

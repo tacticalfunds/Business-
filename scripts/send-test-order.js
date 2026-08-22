@@ -10,6 +10,7 @@
 import process from 'node:process';
 import { loadDotEnv } from '../src/config.js';
 import { signBody } from '../src/shopify.js';
+import { buildSampleOrder } from '../src/sample-order.js';
 
 loadDotEnv();
 
@@ -29,65 +30,7 @@ const topic = process.env.TEST_TOPIC || 'orders/paid';
 
 const onSite = process.argv.includes('--onsite');
 
-// A realistic payload: real Shopify orders carry the recipient's name, street
-// lines, postcode and phone, and the message is built from those.
-const shippingAddress = {
-  first_name: 'Test',
-  last_name: 'Customer',
-  address1: '2117 Guadalupe St',
-  address2: 'Apt 4B',
-  city: 'Austin',
-  province_code: 'TX',
-  province: 'Texas',
-  zip: '78705',
-  country_code: 'US',
-  country: 'United States',
-  phone: '+1-512-555-0142',
-};
-
-const order = {
-  id: 5678901234567,
-  name: '#1042',
-  order_number: 1042,
-  created_at: new Date().toISOString(),
-  currency: 'USD',
-  total_price: '128.50',
-  financial_status: 'paid',
-  email: 'test.customer@example.com',
-  phone: '+1-512-555-0142',
-  note: 'Please leave at the front desk.',
-  customer: {
-    id: 987654321,
-    first_name: 'Test',
-    last_name: 'Customer',
-    orders_count: 3,
-    phone: '+1-512-555-0142',
-  },
-  discount_codes: [{ code: 'LAUNCH10' }],
-  line_items: [
-    { quantity: 2, title: 'Tactical Cap', variant_title: 'Black', sku: 'CAP-BLK',
-      product_id: 7001, variant_id: 9001, vendor: 'Acme',
-      price: '34.00', total_discount: '0.00', requires_shipping: true },
-    { quantity: 1, title: 'Field Notebook', variant_title: null, sku: 'NB-A5',
-      product_id: 7003, variant_id: 9004, vendor: 'Field Co',
-      price: '60.50', total_discount: '0.00', requires_shipping: true },
-  ],
-
-  ...(onSite
-    ? {
-        // Rung up at the counter: the customer walked out with it, so there
-        // is no shipping rate and nothing to post.
-        source_name: 'pos',
-        fulfillment_status: 'fulfilled',
-      }
-    : {
-        source_name: 'shop_app',
-        fulfillment_status: null,
-        shipping_address: shippingAddress,
-        billing_address: shippingAddress,
-        shipping_lines: [{ title: 'Standard Shipping', code: 'Standard', price: '0.00' }],
-      }),
-};
+const order = buildSampleOrder({ onSite, id: 5678901234567, name: '#1042' });
 
 const rawBody = Buffer.from(JSON.stringify(order), 'utf8');
 

@@ -168,6 +168,9 @@ questions about the purchase log.
 | `/customer <email>` | Profile, order count and lifetime value |
 | `/last_received` | When Shopify last sent anything — catches silent webhook death |
 | `/diagnose` | Checks every stage of the pipeline in one go |
+| `/test_order [type]` | Send a fake order through the real pipeline |
+| `/ship <number> [tracking]` | Mark an order as shipped |
+| `/clear_tests` | Remove every test order from the log |
 
 `/search_order`, `/view_queue`, `/customer`, `/diagnose`, `/last_received` and
 `/escalations` answer privately (only you see them) — ops noise, or personal data.
@@ -328,6 +331,32 @@ SELECT fulfillment_type, count(*), sum(total_price)
  WHERE topic = 'orders/paid' AND received_at >= date_trunc('day', now())
  GROUP BY 1;
 ```
+
+### Test orders
+
+`/test_order` pushes a realistic fake order through the same path a real one
+takes — recorded, classified, queued, formatted and delivered — so it exercises
+everything rather than just the message.
+
+Those rows are flagged `is_test` and excluded from **every** aggregate:
+revenue, `/daily_summary`, the pickup/shipping split, product exports and the
+ledger. Without that, one test would inflate your numbers permanently, which is
+worse than having no test command at all. `/last_received` ignores them too — a
+self-made order proves nothing about whether Shopify is still reaching you.
+
+`/clear_tests` deletes them all and never touches a real order.
+
+### Shipping
+
+`/ship <number> [tracking]` records who shipped an order and when, plus a
+tracking number if you have one. It refuses on-site orders — there is nothing
+to post — and says so if the order already went out.
+
+`/view_queue` lists what is still waiting to be packed, oldest first, and does
+not report "clear" while anything is outstanding.
+
+This is a local record for your team. It does not create a fulfilment in
+Shopify; that needs Admin API write access and is a separate step.
 
 ## Order reference codes
 
@@ -590,6 +619,7 @@ Test files run serially — the database-backed suites share one table.
 | `src/queue.js` | Single-worker delivery queue with burst batching |
 | `src/interactions.js` | Ed25519 verification and Discord follow-up replies |
 | `src/gateway.js` | Outbound WebSocket to Discord — commands with no public URL |
+| `src/sample-order.js` | The fake order used by `/test_order` and `npm run send-test` |
 | `src/command-runner.js` | Runs a command and replies, shared by both routes |
 | `src/commands.js` | The five slash commands |
 | `src/csv.js` | RFC 4180 CSV writer |

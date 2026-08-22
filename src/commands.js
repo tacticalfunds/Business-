@@ -1,6 +1,8 @@
 import { buildDiscordMessage, formatMoney, truncate } from './format.js';
 import { toCsv } from './csv.js';
 import { EPHEMERAL } from './interactions.js';
+import { buildSampleOrder } from './sample-order.js';
+import { classifyFulfillment } from './fulfillment.js';
 
 /**
  * Slash command implementations.
@@ -201,6 +203,20 @@ export async function viewQueue({ store, queue }) {
     { name: 'Dropped this run', value: String(queue.dropped), inline: true },
   ];
 
+  const waiting = await store.unshipped(10);
+  if (waiting.length) {
+    fields.push({
+      name: 'Waiting to ship',
+      value: truncate(
+        waiting
+          .map((row) => `• ${row.order_name || '(unnamed)'}${row.reference_code ? ` \`${row.reference_code}\`` : ''}${row.is_test ? ' _(test)_' : ''}`)
+          .join('\n'),
+        1024
+      ),
+      inline: false,
+    });
+  }
+
   const escalated = await store.escalations(5);
   if (escalated.length) {
     fields.push({
@@ -215,7 +231,7 @@ export async function viewQueue({ store, queue }) {
     });
   }
 
-  const healthy = queue.depth === 0 && pending === 0 && queue.dropped === 0;
+  const healthy = queue.depth === 0 && pending === 0 && queue.dropped === 0 && waiting.length === 0;
   return {
     ...embed(fields, {
       title: healthy ? 'Queue clear' : 'Queue status',
@@ -504,6 +520,124 @@ export async function customer({ store, options, config }) {
   };
 }
 
+/**
+ * /test_order — pushes a fake order through the real pipeline.
+ *
+ * Flagged is_test so it never reaches revenue figures, exports or
+ * /daily_summary. Without that, one test would quietly inflate your numbers
+ * forever, which is worse than having no test command at all.
+ */
+export async function testOrder({ store, queue, config, options, invoker }) {
+  const onSite = options.type === 'onsite';
+  const order = buildSampleOrder({ onSite });
+
+  const record = await store.record({
+    webhookId: `test-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+    topic: 'orders/paid',
+    shopDomain: config.shopDomain || 'test-store.myshopify.com',
+    order,
+    rawBody: Buffer.from(JSON.stringify(order)),
+    isTest: true,
+  });
+
+  // Goes out through the same queue as a real order, so this exercises
+  // formatting, batching and delivery exactly as production does.
+  queue.push({
+    order,
+    topic: 'orders/paid',
+    shopDomain: config.shopDomain || 'test-store.myshopify.com',
+    rowId: record.id,
+  });
+
+  return {
+    ...embed(
+      [
+        { name: 'Order', value: order.name, inline: true },
+        { name: 'Type', value: onSite ? 'On site' : 'Shipping', inline: true },
+      ],
+      {
+        title: 'Test order sent',
+        color: COLORS.info,
+        description:
+          'It should appear in the channel now. It is flagged as a test, so it ' +
+          'is excluded from revenue, exports and `/daily_summary`. Remove all ' +
+          'test orders with `/clear_tests`.',
+      }
+    ),
+    flags: EPHEMERAL,
+  };
+}
+
+/** /ship — marks an order as gone out, optionally with a tracking number. */
+export async function ship({ store, config, options, invoker }) {
+  const query = options.order_number;
+  const row = await store.findOrder(query);
+
+  if (!row) {
+    return {
+      ...embed([], {
+        title: `No order matching "${query}"`,
+        color: COLORS.warn,
+        description: 'Try the order number, the reference code, or the Shopify order id.',
+      }),
+      flags: EPHEMERAL,
+    };
+  }
+
+  const type = row.fulfillment_type || classifyFulfillment(row.payload || {}).type;
+  if (type === 'pickup') {
+    return {
+      ...embed([], {
+        title: `${row.order_name || query} was collected on site`,
+        color: COLORS.info,
+        description: 'There is nothing to ship — the customer already has it.',
+      }),
+      flags: EPHEMERAL,
+    };
+  }
+
+  const shipped = await store.markShipped(row.id, { by: invoker.name, tracking: options.tracking });
+
+  if (!shipped) {
+    return {
+      ...embed([], {
+        title: `${row.order_name || query} is already marked shipped`,
+        color: COLORS.info,
+        description: 'Nothing changed. `/view_queue` shows what is still waiting.',
+      }),
+      flags: EPHEMERAL,
+    };
+  }
+
+  const fields = [
+    { name: 'Order', value: shipped.order_name || query, inline: true },
+    { name: 'Shipped by', value: invoker.name, inline: true },
+  ];
+  if (shipped.tracking_number) {
+    fields.push({ name: 'Tracking', value: shipped.tracking_number, inline: false });
+  }
+
+  // Deliberately visible: the rest of the team needs to know it has gone.
+  return embed(fields, {
+    title: 'Order shipped',
+    color: COLORS.good,
+    footer: row.shop_domain || config.shopDomain || undefined,
+  });
+}
+
+/** /clear_tests — removes every test order. */
+export async function clearTests({ store }) {
+  const removed = await store.clearTests();
+  return {
+    ...embed([], {
+      title: removed ? `Removed ${removed} test order${removed === 1 ? '' : 's'}` : 'No test orders to remove',
+      color: COLORS.good,
+      description: removed ? 'Real orders were not touched.' : undefined,
+    }),
+    flags: EPHEMERAL,
+  };
+}
+
 export const COMMANDS = {
   daily_summary: dailySummary,
   search_order: searchOrder,
@@ -515,4 +649,7 @@ export const COMMANDS = {
   last_received: lastReceived,
   diagnose,
   customer,
+  test_order: testOrder,
+  ship,
+  clear_tests: clearTests,
 };

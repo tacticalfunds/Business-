@@ -135,6 +135,44 @@ const COMMANDS = [
       },
     ],
   },
+  {
+    name: 'test_order',
+    description: 'Send a fake order through the pipeline to check it works',
+    options: [
+      {
+        name: 'type',
+        description: 'Which kind to simulate (default: shipping)',
+        type: OPTION.STRING,
+        required: false,
+        choices: [
+          { name: 'shipping', value: 'shipping' },
+          { name: 'onsite', value: 'onsite' },
+        ],
+      },
+    ],
+  },
+  {
+    name: 'ship',
+    description: 'Mark an order as shipped',
+    options: [
+      {
+        name: 'order_number',
+        description: 'Order number (1042), reference code (A36CF), or Shopify id',
+        type: OPTION.STRING,
+        required: true,
+      },
+      {
+        name: 'tracking',
+        description: 'Tracking number, if you have one',
+        type: OPTION.STRING,
+        required: false,
+      },
+    ],
+  },
+  {
+    name: 'clear_tests',
+    description: 'Remove every test order from the log',
+  },
 ];
 
 const base = guildId

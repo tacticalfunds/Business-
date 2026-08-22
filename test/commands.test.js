@@ -166,7 +166,14 @@ test('/view_queue reports depth, pending and escalations', options, async () => 
   assert.equal(field(message, 'Recorded, not announced').value, '1');
   assert.equal(field(message, 'Dropped this run').value, '1');
 
+  // An order still waiting to be packed keeps the queue from reading clear,
+  // even once Discord has been told about it.
   await store.markNotified(id);
+  message = await run('view_queue');
+  assert.equal(message.embeds[0].title, 'Queue status');
+  assert.match(field(message, 'Waiting to ship').value, /#9/);
+
+  await store.markShipped(id, { by: 'Sam' });
   message = await run('view_queue');
   assert.equal(message.embeds[0].title, 'Queue clear');
 });
