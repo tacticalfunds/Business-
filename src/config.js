@@ -88,5 +88,10 @@ export function loadConfig(env = process.env) {
     discordBotToken: env.DISCORD_BOT_TOKEN?.trim() || '',
     interactionsPath: env.INTERACTIONS_PATH || '/interactions',
     escalationRoleId: env.DISCORD_ESCALATION_ROLE_ID?.trim() || '',
+
+    // Receive slash commands over an outbound WebSocket instead of an HTTP
+    // endpoint. No public URL, no Interactions Endpoint URL to configure.
+    // Default on whenever a bot token is present.
+    useGateway: bool(env.DISCORD_GATEWAY, true),
   };
 }

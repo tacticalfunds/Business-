@@ -177,6 +177,21 @@ questions about the purchase log.
 Every command reads Postgres, not the Shopify API, so they answer in one query
 and cost no Admin API quota.
 
+### Two ways to receive commands
+
+| | Gateway (default) | HTTP endpoint |
+| --- | --- | --- |
+| Public URL needed | **no** | yes |
+| Interactions Endpoint URL | not used | must be set in the portal |
+| Credentials | bot token | public key (+ token to register) |
+| Good for | laptops, phones, anything behind NAT | a deployed server |
+
+Gateway mode holds an outbound WebSocket to Discord, so nothing has to be
+reachable from the internet. It is the default whenever `DISCORD_BOT_TOKEN` is
+set. Set `DISCORD_GATEWAY=false` to use the HTTP endpoint instead.
+
+Shopify webhooks still need a public URL either way — Shopify only pushes.
+
 ### Setting them up
 
 1. **https://discord.com/developers/applications → New Application**
@@ -193,12 +208,14 @@ npm run register-commands                               # global, up to 1h
 npm run list-commands
 ```
 
-6. Deploy the app, then set **General Information → Interactions Endpoint URL**
-   to `https://your-app.example.com/interactions` and save.
+On gateway mode (the default) that is everything — restart the app and it
+connects out to Discord, logging `slash commands are live`.
 
-Step 6 only saves if your app is already running and reachable — Discord sends
-a signed probe plus deliberately invalid ones, and refuses the URL unless the
-bad ones get a 401. That check is `src/interactions.js`.
+For HTTP mode only, also set **General Information → Interactions Endpoint URL**
+to `https://your-app.example.com/interactions` and save. That only saves if the
+app is already running and reachable: Discord sends a signed probe plus
+deliberately invalid ones, and refuses the URL unless the bad ones get a 401.
+That check is `src/interactions.js`.
 
 Escalating an order records `escalated_at`, `escalated_by` and
 `escalation_note` on the row, so `/view_queue` and `/search_order` both show
@@ -238,7 +255,8 @@ that cold-starts slowly can quietly cost you notifications.
 | `DISCORD_MENTION_ROLE_ID` | no | — | Role to ping on each order |
 | `SHOPIFY_TOPICS` | no | `orders/paid` | Topics `register-webhooks` subscribes to |
 | `DISCORD_APPLICATION_ID` | no | — | Enables slash commands |
-| `DISCORD_PUBLIC_KEY` | no | — | Verifies interactions; blank disables the endpoint |
+| `DISCORD_PUBLIC_KEY` | no | — | HTTP mode only; verifies interactions |
+| `DISCORD_GATEWAY` | no | `true` | Receive commands over a WebSocket instead of HTTP |
 | `DISCORD_BOT_TOKEN` | no | — | Used by `register-commands` |
 | `INTERACTIONS_PATH` | no | `/interactions` | Path Discord posts commands to |
 | `DISCORD_ESCALATION_ROLE_ID` | no | — | Role pinged by `/escalate_order` |
@@ -571,6 +589,8 @@ Test files run serially — the database-backed suites share one table.
 | `src/store.js` | Postgres purchase log and durable de-duplication |
 | `src/queue.js` | Single-worker delivery queue with burst batching |
 | `src/interactions.js` | Ed25519 verification and Discord follow-up replies |
+| `src/gateway.js` | Outbound WebSocket to Discord — commands with no public URL |
+| `src/command-runner.js` | Runs a command and replies, shared by both routes |
 | `src/commands.js` | The five slash commands |
 | `src/csv.js` | RFC 4180 CSV writer |
 | `src/reference.js` | Short order reference codes (`A36CF`) |

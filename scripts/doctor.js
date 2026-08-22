@@ -161,40 +161,48 @@ const appId = env.DISCORD_APPLICATION_ID?.trim();
 const botToken = env.DISCORD_BOT_TOKEN?.trim();
 const publicKey = env.DISCORD_PUBLIC_KEY?.trim();
 
+const gatewayMode = !['0', 'false', 'no', 'off'].includes((env.DISCORD_GATEWAY || '').toLowerCase());
+
 if (!appId && !botToken && !publicKey) {
   ok('Slash commands', 'not configured (optional — notifications work without them)');
+} else if (gatewayMode && botToken) {
+  // Gateway mode holds an outbound socket, so there is no endpoint to verify
+  // and no public key involved.
+  ok('Command delivery', 'gateway — no public URL or interactions endpoint needed');
+  if (!appId) bad('Slash commands', 'DISCORD_APPLICATION_ID not set — replies cannot be sent');
 } else {
-  if (publicKey && publicKey.length !== 64) {
-    bad('Slash commands', `DISCORD_PUBLIC_KEY should be 64 hex characters, got ${publicKey.length}`);
-  } else if (!publicKey) {
+  ok('Command delivery', 'HTTP endpoint — needs PUBLIC_URL set as the Interactions Endpoint URL');
+  if (!publicKey) {
     bad('Slash commands', 'DISCORD_PUBLIC_KEY not set — the /interactions endpoint stays disabled');
+  } else if (publicKey.length !== 64) {
+    bad('Slash commands', `DISCORD_PUBLIC_KEY should be 64 hex characters, got ${publicKey.length}`);
   } else {
     ok('Interactions key', 'looks well-formed');
   }
+}
 
-  if (appId && botToken) {
-    try {
-      const response = await fetch(`https://discord.com/api/v10/applications/${appId}/commands`, {
-        headers: { authorization: `Bot ${botToken}` },
-      });
-      if (response.status === 401) {
-        bad('Registered commands', 'Discord rejected the bot token');
-      } else if (!response.ok) {
-        warn('Registered commands', `Discord returned ${response.status}`);
+if (appId && botToken) {
+  try {
+    const response = await fetch(`https://discord.com/api/v10/applications/${appId}/commands`, {
+      headers: { authorization: `Bot ${botToken}` },
+    });
+    if (response.status === 401) {
+      bad('Registered commands', 'Discord rejected the bot token');
+    } else if (!response.ok) {
+      warn('Registered commands', `Discord returned ${response.status}`);
+    } else {
+      const commands = await response.json();
+      if (!commands.length) {
+        warn('Registered commands', 'none — run `npm run register-commands`');
       } else {
-        const commands = await response.json();
-        if (!commands.length) {
-          warn('Registered commands', 'none — run `npm run register-commands`');
-        } else {
-          ok('Registered commands', commands.map((c) => `/${c.name}`).join(' '));
-        }
+        ok('Registered commands', commands.map((c) => `/${c.name}`).join(' '));
       }
-    } catch (error) {
-      warn('Registered commands', `could not reach Discord: ${error.message}`);
     }
-  } else {
-    warn('Registered commands', 'need DISCORD_APPLICATION_ID and DISCORD_BOT_TOKEN to check');
+  } catch (error) {
+    warn('Registered commands', `could not reach Discord: ${error.message}`);
   }
+} else if (appId || botToken || publicKey) {
+  warn('Registered commands', 'need DISCORD_APPLICATION_ID and DISCORD_BOT_TOKEN to check');
 }
 
 /* ── Report ───────────────────────────────────────────────────────────── */

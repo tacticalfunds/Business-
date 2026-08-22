@@ -3,18 +3,13 @@ import { verifyShopifyHmac } from './shopify.js';
 import { buildDiscordMessage, buildBatchMessage } from './format.js';
 import { sendToDiscord } from './discord.js';
 import { createQueue } from './queue.js';
-import { COMMANDS } from './commands.js';
 import {
   INTERACTION,
   RESPONSE,
-  EPHEMERAL,
   publicKeyFromHex,
   verifyInteractionSignature,
-  optionsOf,
-  invokerOf,
-  followUp,
-  followUpWithFile,
 } from './interactions.js';
+import { createCommandRunner, deferPayload } from './command-runner.js';
 
 const MAX_BODY_BYTES = 2 * 1024 * 1024; // Shopify order payloads are well under this.
 
@@ -86,55 +81,7 @@ export function createServer(config, { store, log = console, send: deliver = sen
     res.end(payload);
   }
 
-  /**
-   * Runs a command after its interaction has been acknowledged. Discord allows
-   * 3 seconds to acknowledge and 15 minutes to follow up, so every command
-   * defers first and answers here.
-   */
-  async function runCommand(interaction) {
-    const name = interaction.data?.name;
-    const handler = COMMANDS[name];
-    const token = interaction.token;
-
-    if (!handler) {
-      await followUp(config.discordApplicationId, token, {
-        content: `Unknown command \`/${name}\`.`,
-        flags: EPHEMERAL,
-      });
-      return;
-    }
-
-    const options = optionsOf(interaction);
-    const invoker = invokerOf(interaction);
-    const started = Date.now();
-
-    try {
-      const result = await handler({ store, queue, config, options, invoker });
-
-      if (result?.file) {
-        await followUpWithFile(config.discordApplicationId, token, result.message, result.file);
-      } else {
-        await followUp(config.discordApplicationId, token, result);
-      }
-
-      await store
-        .logCommand({ command: name, invoker, options, ok: true, durationMs: Date.now() - started })
-        .catch(() => {});
-      log.info(`[command] /${name} by ${invoker.name} (${Date.now() - started}ms)`);
-    } catch (error) {
-      await store
-        .logCommand({
-          command: name,
-          invoker,
-          options,
-          ok: false,
-          error: error.message,
-          durationMs: Date.now() - started,
-        })
-        .catch(() => {});
-      throw error;
-    }
-  }
+  const commandRunner = createCommandRunner({ store, queue, config, log });
 
   async function handleInteractions(req, res) {
     if (req.method !== 'POST') return send(res, 405, 'Method not allowed');
@@ -176,21 +123,8 @@ export function createServer(config, { store, log = console, send: deliver = sen
     }
 
     // Acknowledge inside Discord's 3 second window, then do the work.
-    const name = interaction.data?.name;
-    // These answer privately — ops noise, or personal data.
-    const quiet = ['view_queue', 'search_order', 'customer', 'diagnose', 'last_received', 'escalations'].includes(name);
-    json(res, 200, {
-      type: RESPONSE.DEFERRED,
-      data: quiet ? { flags: EPHEMERAL } : {},
-    });
-
-    runCommand(interaction).catch(async (error) => {
-      log.error(`[command] /${name} failed: ${error.stack || error.message}`);
-      await followUp(config.discordApplicationId, interaction.token, {
-        content: `\`/${name}\` failed: ${error.message}`,
-        flags: EPHEMERAL,
-      }).catch(() => {});
-    });
+    json(res, 200, deferPayload(interaction.data?.name));
+    commandRunner.run(interaction);
   }
 
   const handler = async (req, res) => {
@@ -272,5 +206,8 @@ export function createServer(config, { store, log = console, send: deliver = sen
   });
 
   server.queue = queue;
+  // The gateway route needs the same runner; expose it rather than building
+  // a second one with its own audit logging.
+  server.commandRunner = commandRunner;
   return server;
 }
