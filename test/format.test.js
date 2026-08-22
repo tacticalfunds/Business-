@@ -113,7 +113,67 @@ test('the title and fields distinguish a pickup from a shipment', () => {
   assert.equal(fieldOf(shipped, 'Fulfillment').value, 'Needs shipping');
   assert.equal(fieldOf(collected, 'Fulfillment').value, 'Picked up in person');
 
-  // "Ships to" would be misleading on an order nobody is posting.
-  assert.ok(fieldOf(shipped, 'Ships to'), 'a shipment says where it goes');
-  assert.equal(fieldOf(collected, 'Ships to'), undefined);
+  // An address is meaningless on an order nobody is posting.
+  assert.ok(fieldOf(shipped, 'Ship to'), 'a shipment says where it goes');
+  assert.equal(fieldOf(collected, 'Ship to'), undefined);
+});
+
+test('an on-site order is pink and carries no address', () => {
+  const message = buildDiscordMessage({
+    id: 1, name: '#1', total_price: '45.00', currency: 'USD', source_name: 'pos',
+    // Shopify may still attach an address; an on-site order must not show it.
+    shipping_address: { first_name: 'Walk', last_name: 'In', address1: '1 Main St', city: 'Austin', zip: '78701' },
+    line_items: [{ quantity: 1, title: 'Belt', price: '45.00', requires_shipping: true }],
+  }, { topic: 'orders/paid' });
+
+  assert.equal(message.embeds[0].color, 0xeb459e, 'pink');
+  assert.equal(message.embeds[0].fields.find((f) => f.name === 'Ship to'), undefined);
+  assert.equal(message.embeds[0].fields.find((f) => f.name === 'Ships to'), undefined);
+});
+
+test('a shipping order is green and carries the full address', () => {
+  const message = buildDiscordMessage({
+    id: 2, name: '#2', total_price: '45.00', currency: 'USD',
+    shipping_lines: [{ title: 'Standard' }],
+    shipping_address: {
+      first_name: 'Ship', last_name: 'It', address1: '9 Elm St', address2: 'Apt 4',
+      city: 'Portland', province_code: 'OR', zip: '97201', country_code: 'US',
+    },
+    line_items: [{ quantity: 1, title: 'Belt', price: '45.00', requires_shipping: true }],
+  }, { topic: 'orders/paid' });
+
+  assert.equal(message.embeds[0].color, 0x57f287, 'green');
+  const shipTo = message.embeds[0].fields.find((f) => f.name === 'Ship to');
+  assert.equal(shipTo.value, 'Ship It\n9 Elm St\nApt 4\nPortland, OR 97201\nUS');
+});
+
+test('a shipment with no address says so instead of looking complete', () => {
+  const message = buildDiscordMessage({
+    id: 3, name: '#3', total_price: '45.00', currency: 'USD',
+    shipping_lines: [{ title: 'Standard' }],
+    line_items: [{ quantity: 1, title: 'Belt', price: '45.00', requires_shipping: true }],
+  }, { topic: 'orders/paid' });
+
+  const shipTo = message.embeds[0].fields.find((f) => f.name === 'Ship to');
+  assert.match(shipTo.value, /No address on this order/);
+});
+
+test('a cancellation keeps its alert colour over the fulfillment colour', () => {
+  const message = buildDiscordMessage(
+    { id: 4, name: '#4', total_price: '45.00', currency: 'USD', source_name: 'pos' },
+    { topic: 'orders/cancelled' }
+  );
+  assert.equal(message.embeds[0].color, 0xd72c0d, 'red — the problem outranks the handover type');
+});
+
+test('hiding customer details also hides the shipping address', () => {
+  const message = buildDiscordMessage({
+    id: 5, name: '#5', total_price: '45.00', currency: 'USD',
+    shipping_lines: [{ title: 'Standard' }],
+    shipping_address: { address1: '9 Elm St', city: 'Portland', zip: '97201' },
+    line_items: [{ quantity: 1, title: 'Belt', price: '45.00', requires_shipping: true }],
+  }, { topic: 'orders/paid', showCustomer: false });
+
+  assert.equal(message.embeds[0].fields.find((f) => f.name === 'Ship to'), undefined);
+  assert.equal(message.embeds[0].color, 0x57f287, 'still green');
 });

@@ -1,5 +1,5 @@
 import { referenceFor } from './reference.js';
-import { classifyFulfillment, fulfillmentBadge, PICKUP, SHIPPING } from './fulfillment.js';
+import { classifyFulfillment, fulfillmentBadge, PICKUP, SHIPPING, DIGITAL } from './fulfillment.js';
 
 /**
  * Turns a Shopify order webhook payload into a Discord message body.
@@ -14,6 +14,23 @@ const COLORS = {
   refunded: 0xb98900,
   fulfilled: 0x2c6ecb,
 };
+
+/**
+ * The embed's left bar, chosen by what has to happen next rather than by
+ * topic — that is the distinction worth seeing from across a room.
+ */
+const FULFILLMENT_COLORS = {
+  [PICKUP]: 0xeb459e,   // pink — on site, nothing to do
+  [SHIPPING]: 0x57f287, // green — needs packing and posting
+  [DIGITAL]: 0x5c6ac4,  // neutral — nothing physical either way
+};
+
+/**
+ * Topics where something has gone wrong keep their own colour: on a
+ * cancellation or refund, "this needs attention" matters more than how the
+ * order would have been handed over.
+ */
+const ALERT_TOPICS = new Set(['orders/cancelled', 'refunds/create']);
 
 const TOPIC_LABELS = {
   'orders/create': { verb: 'New order', color: COLORS.created },
@@ -98,12 +115,31 @@ function customerLine(order) {
   return line;
 }
 
-function locationLine(order) {
+/**
+ * The full destination, laid out to be read and copied by whoever packs the
+ * parcel. Only used for orders that are actually being posted.
+ */
+function shippingAddressBlock(order) {
   const addr = order.shipping_address || order.billing_address;
   if (!addr) return null;
-  return [addr.city, addr.province_code || addr.province, addr.country_code || addr.country]
+
+  const name = [addr.first_name, addr.last_name].filter(Boolean).join(' ') || addr.name;
+  const cityLine = [
+    [addr.city, addr.province_code || addr.province].filter(Boolean).join(', '),
+    addr.zip,
+  ]
     .filter(Boolean)
-    .join(', ');
+    .join(' ');
+
+  const lines = [
+    name,
+    addr.address1,
+    addr.address2,
+    cityLine,
+    addr.country_code || addr.country,
+  ].filter(Boolean);
+
+  return lines.length ? lines.join('\n') : null;
 }
 
 function lineItemLines(order, maxItems) {
@@ -185,12 +221,18 @@ export function buildDiscordMessage(order, opts = {}) {
     if (customer) {
       fields.push({ name: 'Customer', value: truncate(customer, LIMITS.fieldValue), inline: false });
     }
-    const location = locationLine(order);
-    if (location) {
+    // Only a shipment gets an address. An on-site order is already in the
+    // customer's hands, so printing where they live is noise at best.
+    if (fulfillment.type === SHIPPING) {
+      const address = shippingAddressBlock(order);
       fields.push({
-        name: fulfillment.type === SHIPPING ? 'Ships to' : 'Customer location',
-        value: location,
-        inline: true,
+        name: 'Ship to',
+        // A shipment with nowhere to send it cannot be packed. Say so loudly
+        // rather than leaving the field out and letting it look complete.
+        value: address
+          ? truncate(address, LIMITS.fieldValue)
+          : '⚠️ No address on this order — check it in Shopify',
+        inline: false,
       });
     }
   }
@@ -211,7 +253,9 @@ export function buildDiscordMessage(order, opts = {}) {
     // The badge goes in the title because it decides what happens next: a
     // pickup needs nobody, a shipment needs someone to pack it.
     title: truncate(`${meta.verb} ${orderName} · ${fulfillmentBadge(fulfillment.type)}`.trim(), LIMITS.title),
-    color: meta.color,
+    color: ALERT_TOPICS.has(topic)
+      ? meta.color
+      : FULFILLMENT_COLORS[fulfillment.type] ?? meta.color,
     fields: fields.slice(0, 25),
     timestamp: order.created_at || order.processed_at || new Date().toISOString(),
   };

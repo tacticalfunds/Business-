@@ -261,9 +261,23 @@ Every order is classified as one of two kinds, shown in the message title so
 it is the first thing you see:
 
 ```
-Order paid #6001 · 🏪 Pickup     the customer already has it
-Order paid #6003 · 📦 To ship    someone needs to pack and post it
+Order paid #6001 · 🏪 Pickup     pink bar,  no address — they already have it
+Order paid #6003 · 📦 To ship    green bar, full address to pack from
 ```
+
+The embed's left bar is coloured by what has to happen next, not by topic:
+**pink** for on-site, **green** for shipping. Cancellations and refunds keep
+their red and amber, because on those "something is wrong" matters more than
+how the order would have been handed over.
+
+A shipment shows the complete address — name, both street lines, city,
+province, postcode and country — laid out to read and copy while packing. An
+on-site order shows none of it, even when Shopify attached one, since the
+customer is standing there.
+
+If a shipping order has no address at all, the field says so loudly rather
+than being left out and looking complete — that order cannot be packed and
+someone needs to fix it in Shopify.
 
 Shopify signals this differently depending on how the sale happened, so
 `src/fulfillment.js` checks several things in order of how trustworthy they
@@ -282,9 +296,6 @@ are:
 labelling a real shipment as a pickup means nobody posts it and the customer
 never receives anything, while labelling a pickup as a shipment is noticed the
 moment someone looks for an address.
-
-A pickup shows "Customer location" rather than "Ships to", since nothing is
-being posted there.
 
 The type is stored on the row as `fulfillment_type`, so it is queryable, it
 appears as a column in the ledger export, and `/daily_summary` shows the split:
@@ -536,7 +547,7 @@ its own row — batching only affects what Discord shows.
 ## Development
 
 ```bash
-npm test        # 153 tests; the database-backed ones skip without Postgres
+npm test        # 158 tests; the database-backed ones skip without Postgres
 npm run dev     # restarts on file changes
 ```
 
