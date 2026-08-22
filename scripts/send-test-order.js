@@ -19,7 +19,10 @@ if (!secret) {
   process.exit(1);
 }
 
-const base = process.argv[2] || `http://localhost:${process.env.PORT || 3000}`;
+// The target URL is the first argument that is not a flag — otherwise
+// `send-test -- --onsite` treats the flag itself as the address.
+const target_ = process.argv.slice(2).find((arg) => !arg.startsWith('--'));
+const base = target_ || `http://localhost:${process.env.PORT || 3000}`;
 const path = process.env.WEBHOOK_PATH || '/webhooks/shopify';
 const target = new URL(path, base).toString();
 const topic = process.env.TEST_TOPIC || 'orders/paid';
