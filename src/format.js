@@ -93,26 +93,29 @@ function orderTotal(order) {
   return formatMoney(amount, currency);
 }
 
-function customerLine(order) {
+/**
+ * Name, phone and email, one per line — the details you would need to contact
+ * someone about their order, in the order you would reach for them.
+ * Any that are missing are simply left out rather than leaving a blank line.
+ */
+function customerBlock(order) {
   const c = order.customer || {};
+  const shipping = order.shipping_address || {};
+  const billing = order.billing_address || {};
+
   const name =
     [c.first_name, c.last_name].filter(Boolean).join(' ') ||
-    [order.shipping_address?.first_name, order.shipping_address?.last_name]
-      .filter(Boolean)
-      .join(' ') ||
-    order.billing_address?.name;
-  const email = order.email || order.contact_email || c.email;
-  const parts = [name, email].filter(Boolean);
-  if (!parts.length) return null;
+    [shipping.first_name, shipping.last_name].filter(Boolean).join(' ') ||
+    [billing.first_name, billing.last_name].filter(Boolean).join(' ') ||
+    billing.name ||
+    shipping.name ||
+    null;
 
-  let line = parts.join(' · ');
-  const orderCount = Number(c.orders_count);
-  if (Number.isFinite(orderCount) && orderCount > 1) {
-    line += ` (${orderCount} orders)`;
-  } else if (orderCount === 1) {
-    line += ' (first order)';
-  }
-  return line;
+  const phone = c.phone || order.phone || shipping.phone || billing.phone || null;
+  const email = order.email || order.contact_email || c.email || null;
+
+  const lines = [name, phone, email].filter(Boolean);
+  return lines.length ? lines.join('\n') : null;
 }
 
 /**
@@ -216,7 +219,7 @@ export function buildDiscordMessage(order, opts = {}) {
   }
 
   if (showCustomer) {
-    const customer = customerLine(order);
+    const customer = customerBlock(order);
     if (customer) {
       fields.push({ name: 'Customer', value: truncate(customer, LIMITS.fieldValue), inline: false });
     }

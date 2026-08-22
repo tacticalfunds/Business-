@@ -211,3 +211,71 @@ test('the redundant Fulfillment field is gone — title, colour and address say 
   assert.equal(message.embeds[0].fields.find((f) => f.name === 'Fulfillment'), undefined);
   assert.match(message.embeds[0].title, /ON SITE/);
 });
+
+test('the customer block is name, phone then email, one per line', () => {
+  const message = buildDiscordMessage({
+    id: 1, name: '#1', total_price: '10.00', currency: 'USD',
+    email: 'johndoe@gmail.com',
+    phone: '123-426-2906',
+    customer: { first_name: 'John', last_name: 'Doe', phone: '123-426-2906', orders_count: 3 },
+  }, { topic: 'orders/paid' });
+
+  const customer = message.embeds[0].fields.find((f) => f.name === 'Customer');
+  assert.equal(customer.value, 'John Doe\n123-426-2906\njohndoe@gmail.com');
+  assert.equal(customer.inline, false, 'needs full width to stack');
+});
+
+test('a missing detail is dropped, not left as a blank line', () => {
+  const noPhone = buildDiscordMessage({
+    id: 2, name: '#2', total_price: '10.00', currency: 'USD',
+    email: 'jane@example.com',
+    customer: { first_name: 'Jane', last_name: 'Roe' },
+  }, { topic: 'orders/paid' });
+
+  const value = noPhone.embeds[0].fields.find((f) => f.name === 'Customer').value;
+  assert.equal(value, 'Jane Roe\njane@example.com');
+  assert.doesNotMatch(value, /\n\n/, 'no empty lines');
+});
+
+test('the phone is found on the address when the customer record lacks one', () => {
+  const message = buildDiscordMessage({
+    id: 3, name: '#3', total_price: '10.00', currency: 'USD',
+    email: 'jane@example.com',
+    customer: { first_name: 'Jane', last_name: 'Roe' },
+    shipping_address: { phone: '+1-512-555-0142' },
+  }, { topic: 'orders/paid' });
+
+  assert.equal(
+    message.embeds[0].fields.find((f) => f.name === 'Customer').value,
+    'Jane Roe\n+1-512-555-0142\njane@example.com'
+  );
+});
+
+test('a guest checkout with only an email still gets a customer block', () => {
+  const message = buildDiscordMessage(
+    { id: 4, name: '#4', total_price: '10.00', currency: 'USD', email: 'guest@example.com' },
+    { topic: 'orders/paid' }
+  );
+  assert.equal(message.embeds[0].fields.find((f) => f.name === 'Customer').value, 'guest@example.com');
+});
+
+test('no customer field at all when nothing is known', () => {
+  const message = buildDiscordMessage(
+    { id: 5, name: '#5', total_price: '10.00', currency: 'USD' },
+    { topic: 'orders/paid' }
+  );
+  assert.equal(message.embeds[0].fields.find((f) => f.name === 'Customer'), undefined);
+});
+
+test('the name falls back to the shipping address', () => {
+  const message = buildDiscordMessage({
+    id: 6, name: '#6', total_price: '10.00', currency: 'USD',
+    email: 'someone@example.com',
+    shipping_address: { first_name: 'Ship', last_name: 'Recipient' },
+  }, { topic: 'orders/paid' });
+
+  assert.match(
+    message.embeds[0].fields.find((f) => f.name === 'Customer').value,
+    /^Ship Recipient\n/
+  );
+});
