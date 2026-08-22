@@ -142,7 +142,8 @@ Use the tunnel's https URL as the webhook URL.
 With the app running:
 
 ```bash
-npm run send-test
+npm run send-test              # a shipping order — green bar, full address
+npm run send-test -- --onsite  # an on-site order — pink bar, no address
 ```
 
 That posts a correctly signed fake order and you should see it in Discord
