@@ -255,6 +255,47 @@ Subscribing to both gives you two messages per order. `orders/cancelled`,
 `orders/fulfilled` and `refunds/create` are also formatted (with their own
 colours) if you want them.
 
+## Pickup vs shipping
+
+Every order is classified as one of two kinds, shown in the message title so
+it is the first thing you see:
+
+```
+Order paid #6001 · 🏪 Pickup     the customer already has it
+Order paid #6003 · 📦 To ship    someone needs to pack and post it
+```
+
+Shopify signals this differently depending on how the sale happened, so
+`src/fulfillment.js` checks several things in order of how trustworthy they
+are:
+
+| Signal | Result |
+| --- | --- |
+| `fulfillment_orders[].delivery_method.method_type` is `PICK_UP` / `RETAIL` | pickup |
+| `source_name` is `pos` — rung up in person | pickup |
+| A shipping line named "Pickup", "Collect in store", "Will call"… | pickup |
+| No line item requires shipping | nothing to ship |
+| A real shipping address, or a paid shipping rate | shipping |
+| Anything else | **shipping** |
+
+**When it cannot tell, it says shipping.** The two mistakes are not equal:
+labelling a real shipment as a pickup means nobody posts it and the customer
+never receives anything, while labelling a pickup as a shipment is noticed the
+moment someone looks for an address.
+
+A pickup shows "Customer location" rather than "Ships to", since nothing is
+being posted there.
+
+The type is stored on the row as `fulfillment_type`, so it is queryable, it
+appears as a column in the ledger export, and `/daily_summary` shows the split:
+
+```sql
+SELECT fulfillment_type, count(*), sum(total_price)
+  FROM purchase_log
+ WHERE topic = 'orders/paid' AND received_at >= date_trunc('day', now())
+ GROUP BY 1;
+```
+
 ## Order reference codes
 
 Every order gets a short code in the format `[letter][digit][digit][letter][letter]`
@@ -495,7 +536,7 @@ its own row — batching only affects what Discord shows.
 ## Development
 
 ```bash
-npm test        # 136 tests; the database-backed ones skip without Postgres
+npm test        # 153 tests; the database-backed ones skip without Postgres
 npm run dev     # restarts on file changes
 ```
 
@@ -518,6 +559,7 @@ Test files run serially — the database-backed suites share one table.
 | `src/commands.js` | The five slash commands |
 | `src/csv.js` | RFC 4180 CSV writer |
 | `src/reference.js` | Short order reference codes (`A36CF`) |
+| `src/fulfillment.js` | Tells pickup orders from ones needing shipping |
 | `src/ledger.js` | Line-item ledger records, CSV and text rendering |
 | `src/shopify.js` | HMAC verification |
 | `src/format.js` | Shopify order → Discord embed, and burst summaries |

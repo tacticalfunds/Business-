@@ -1,5 +1,6 @@
 import pg from 'pg';
 import { referenceFor, isReference } from './reference.js';
+import { classifyFulfillment } from './fulfillment.js';
 
 /**
  * Durable purchase log.
@@ -35,14 +36,16 @@ const SCHEMA = `
     escalated_at    TIMESTAMPTZ,
     escalated_by    TEXT,
     escalation_note TEXT,
-    reference_code  TEXT
+    reference_code  TEXT,
+    fulfillment_type TEXT
   );
 
   -- Added after the first release; harmless on a fresh install.
   ALTER TABLE purchase_log ADD COLUMN IF NOT EXISTS escalated_at    TIMESTAMPTZ;
   ALTER TABLE purchase_log ADD COLUMN IF NOT EXISTS escalated_by    TEXT;
   ALTER TABLE purchase_log ADD COLUMN IF NOT EXISTS escalation_note TEXT;
-  ALTER TABLE purchase_log ADD COLUMN IF NOT EXISTS reference_code  TEXT;
+  ALTER TABLE purchase_log ADD COLUMN IF NOT EXISTS reference_code   TEXT;
+  ALTER TABLE purchase_log ADD COLUMN IF NOT EXISTS fulfillment_type TEXT;
 
   CREATE INDEX IF NOT EXISTS purchase_log_received_at_idx ON purchase_log (received_at DESC);
   CREATE INDEX IF NOT EXISTS purchase_log_order_id_idx    ON purchase_log (order_id);
@@ -50,6 +53,7 @@ const SCHEMA = `
   -- Not unique on purpose: one order logged under both orders/create and
   -- orders/paid is two rows that share a reference code, which is correct.
   CREATE INDEX IF NOT EXISTS purchase_log_reference_idx    ON purchase_log (reference_code);
+  CREATE INDEX IF NOT EXISTS purchase_log_fulfillment_idx  ON purchase_log (fulfillment_type, received_at DESC);
 
   -- Customer profiles. Identity only: order counts and lifetime value are
   -- derived from purchase_log on demand, so they can never drift out of sync
@@ -182,8 +186,8 @@ export function createStore(pool) {
         `INSERT INTO purchase_log
            (webhook_id, topic, shop_domain, order_id, order_name,
             total_price, currency, order_created_at, payload, raw_body,
-            reference_code)
-         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)
+            reference_code, fulfillment_type)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)
          ON CONFLICT (webhook_id) DO NOTHING
          RETURNING id, reference_code`,
         [
@@ -200,6 +204,9 @@ export function createStore(pool) {
           // Derived from the Shopify order id, so both deliveries of the same
           // order carry the same code.
           referenceFor(orderIdFor(topic, order)),
+          // Only meaningful for orders; a refund or customer event has no
+          // fulfillment of its own.
+          isOrderTopic(topic) ? classifyFulfillment(order).type : null,
         ]
       );
 
@@ -493,6 +500,31 @@ export function createStore(pool) {
         [since, until]
       );
       return result.rows[0];
+    },
+
+    /** Orders and revenue split by pickup vs shipping. */
+    async fulfillmentSplit(since, until = null) {
+      const result = await pool.query(
+        `WITH distinct_orders AS (
+           SELECT DISTINCT ON (order_id)
+                  total_price, currency,
+                  coalesce(fulfillment_type, 'shipping') AS fulfillment_type
+             FROM purchase_log
+            WHERE topic IN ('orders/paid', 'orders/create')
+              AND order_id IS NOT NULL
+              AND received_at >= $1
+              AND ($2::timestamptz IS NULL OR received_at < $2::timestamptz)
+            ORDER BY order_id, (topic = 'orders/paid') DESC, received_at ASC
+         )
+         SELECT fulfillment_type              AS type,
+                count(*)::int                 AS orders,
+                coalesce(sum(total_price), 0) AS revenue,
+                max(currency)                 AS currency
+           FROM distinct_orders
+          GROUP BY 1 ORDER BY orders DESC`,
+        [since, until]
+      );
+      return result.rows;
     },
 
     /**

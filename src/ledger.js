@@ -1,5 +1,6 @@
 import { formatMoney, truncate } from './format.js';
 import { escapeCell } from './csv.js';
+import { classifyFulfillment } from './fulfillment.js';
 
 /**
  * Flattens orders into one record per line item — the granularity that
@@ -79,6 +80,9 @@ export function ledgerRows(row, { redact = false } = {}) {
     channel: SOURCE_LABELS[order.source_name] || order.source_name || '',
     financial_status: order.financial_status || '',
     fulfillment_status: order.fulfillment_status || 'unfulfilled',
+    // pickup / shipping / digital — prefer what was stored at receipt time,
+    // falling back to classifying the payload for older rows.
+    fulfillment_type: row.fulfillment_type || classifyFulfillment(order).type,
     ...customer,
     order_total: money(order.total_price ?? row.total_price),
     currency,
@@ -116,7 +120,7 @@ export function ledgerRows(row, { redact = false } = {}) {
 
 export const LEDGER_COLUMNS = [
   'received_at', 'order_created_at', 'order_number', 'reference', 'order_id',
-  'topic', 'shop', 'channel', 'financial_status', 'fulfillment_status',
+  'topic', 'shop', 'channel', 'financial_status', 'fulfillment_status', 'fulfillment_type',
   'customer_name', 'customer_email', 'customer_phone', 'customer_id',
   'ship_city', 'ship_province', 'ship_country',
   'product', 'variant', 'sku', 'product_id', 'variant_id', 'vendor',
@@ -177,6 +181,7 @@ export function textBlock(row, { redact = false } = {}) {
   if (where) lines.push(` Location   ${where}`);
   if (first.channel) lines.push(` Channel    ${first.channel}`);
   lines.push(` Status     ${first.financial_status || 'unknown'} / ${first.fulfillment_status}`);
+  lines.push(` Type       ${first.fulfillment_type === 'pickup' ? 'PICKED UP IN PERSON' : first.fulfillment_type === 'digital' ? 'NOTHING TO SHIP' : 'NEEDS SHIPPING'}`);
   lines.push('');
 
   lines.push(

@@ -27,9 +27,10 @@ function embed(fields, { title, color = COLORS.info, description, footer }) {
 /** /daily_summary — orders, revenue and best sellers since midnight UTC. */
 export async function dailySummary({ store, config }) {
   const since = startOfToday();
-  const [summary, top] = await Promise.all([
+  const [summary, top, split] = await Promise.all([
     store.summary(since),
     store.topProducts(since, 5),
+    store.fulfillmentSplit(since),
   ]);
 
   const orders = Number(summary.orders) || 0;
@@ -49,6 +50,17 @@ export async function dailySummary({ store, config }) {
     { name: 'Revenue', value: formatMoney(revenue, currency) ?? '—', inline: true },
     { name: 'Average', value: formatMoney(revenue / orders, currency) ?? '—', inline: true },
   ];
+
+  // How many still need packing is the number anyone acts on.
+  const toShip = split.find((row) => row.type === 'shipping');
+  const pickedUp = split.find((row) => row.type === 'pickup');
+  if (toShip || pickedUp) {
+    fields.push({
+      name: 'To ship / picked up',
+      value: `📦 ${toShip?.orders ?? 0}  ·  🏪 ${pickedUp?.orders ?? 0}`,
+      inline: true,
+    });
+  }
 
   if (top.length) {
     fields.push({

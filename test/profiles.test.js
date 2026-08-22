@@ -207,3 +207,50 @@ test('resolving something that was never escalated reports nothing to do', optio
   const { id } = await record('orders/paid', order());
   assert.equal(await store.resolveEscalation(id, { by: 'Sam' }), null);
 });
+
+test('the fulfillment type is stored with the order', options, async () => {
+  await record('orders/paid', { ...order({ id: 2000 }), source_name: 'pos' });
+  await record('orders/paid', {
+    ...order({ id: 2001 }),
+    shipping_address: { address1: '1 Main St', city: 'Austin', zip: '78701' },
+    shipping_lines: [{ title: 'Standard' }],
+  });
+
+  const { rows } = await pool.query('SELECT order_id, fulfillment_type FROM purchase_log ORDER BY order_id');
+  assert.equal(rows[0].fulfillment_type, 'pickup');
+  assert.equal(rows[1].fulfillment_type, 'shipping');
+});
+
+test('non-order topics get no fulfillment type', options, async () => {
+  await record('refunds/create', { id: 1, order_id: 2000 });
+  const { rows } = await pool.query('SELECT fulfillment_type FROM purchase_log');
+  assert.equal(rows[0].fulfillment_type, null, 'a refund has no fulfillment of its own');
+});
+
+test('splits orders and revenue by pickup vs shipping', options, async () => {
+  await record('orders/paid', { ...order({ id: 3001, total_price: '10.00' }), source_name: 'pos' });
+  await record('orders/paid', { ...order({ id: 3002, total_price: '20.00' }), source_name: 'pos' });
+  await record('orders/paid', {
+    ...order({ id: 3003, total_price: '30.00' }),
+    shipping_address: { address1: '1 Main St', zip: '78701' },
+  });
+
+  const split = await store.fulfillmentSplit(new Date(0).toISOString());
+  const byType = Object.fromEntries(split.map((row) => [row.type, row]));
+
+  assert.equal(byType.pickup.orders, 2);
+  assert.equal(Number(byType.pickup.revenue), 30);
+  assert.equal(byType.shipping.orders, 1);
+  assert.equal(Number(byType.shipping.revenue), 30);
+});
+
+test('an order logged twice is counted once in the split', options, async () => {
+  const payload = { ...order({ id: 3100, total_price: '50.00' }), source_name: 'pos' };
+  await record('orders/create', payload);
+  await record('orders/paid', payload);
+
+  const split = await store.fulfillmentSplit(new Date(0).toISOString());
+  assert.equal(split.length, 1);
+  assert.equal(split[0].orders, 1);
+  assert.equal(Number(split[0].revenue), 50);
+});

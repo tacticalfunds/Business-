@@ -24,7 +24,8 @@ test('builds an embed with totals, item count and channel', () => {
   const message = buildDiscordMessage(order, { topic: 'orders/paid', shopDomain: 'demo.myshopify.com' });
   const embed = message.embeds[0];
 
-  assert.equal(embed.title, 'Order paid #1001');
+  assert.equal(embed.title, 'Order paid #1001 · 📦 To ship',
+    'the title carries the badge, because it decides what happens next');
   assert.equal(field(message, 'Total').value, '$128.50');
   assert.equal(field(message, 'Items').value, '3');
   assert.equal(field(message, 'Channel').value, 'Shop app');
@@ -74,7 +75,7 @@ test('never allows @everyone, and pings only the configured role', () => {
 
 test('survives a sparse payload without throwing', () => {
   const message = buildDiscordMessage({ id: 7 }, { topic: 'orders/create' });
-  assert.equal(message.embeds[0].title, 'New order #7');
+  assert.equal(message.embeds[0].title, 'New order #7 · 📦 To ship');
   assert.ok(Array.isArray(message.embeds[0].fields));
 });
 
@@ -91,4 +92,28 @@ test('money and truncation helpers', () => {
   assert.equal(formatMoney('9.5', null), '9.50');
   assert.equal(truncate('abcdef', 4), 'abc…');
   assert.equal(truncate('abc', 10), 'abc');
+});
+
+test('the title and fields distinguish a pickup from a shipment', () => {
+  const base = { id: 1, name: '#1', total_price: '10.00', currency: 'USD',
+    line_items: [{ quantity: 1, title: 'Cap', price: '10.00', requires_shipping: true }] };
+
+  const shipped = buildDiscordMessage({
+    ...base,
+    shipping_address: { address1: '1 Main St', city: 'Austin', province_code: 'TX', country_code: 'US', zip: '78701' },
+    shipping_lines: [{ title: 'Standard' }],
+  }, { topic: 'orders/paid' });
+
+  const collected = buildDiscordMessage({ ...base, source_name: 'pos' }, { topic: 'orders/paid' });
+
+  assert.match(shipped.embeds[0].title, /📦 To ship$/);
+  assert.match(collected.embeds[0].title, /🏪 Pickup$/);
+
+  const fieldOf = (m, n) => m.embeds[0].fields.find((f) => f.name === n);
+  assert.equal(fieldOf(shipped, 'Fulfillment').value, 'Needs shipping');
+  assert.equal(fieldOf(collected, 'Fulfillment').value, 'Picked up in person');
+
+  // "Ships to" would be misleading on an order nobody is posting.
+  assert.ok(fieldOf(shipped, 'Ships to'), 'a shipment says where it goes');
+  assert.equal(fieldOf(collected, 'Ships to'), undefined);
 });

@@ -1,4 +1,5 @@
 import { referenceFor } from './reference.js';
+import { classifyFulfillment, fulfillmentBadge, PICKUP, SHIPPING } from './fulfillment.js';
 
 /**
  * Turns a Shopify order webhook payload into a Discord message body.
@@ -161,6 +162,9 @@ export function buildDiscordMessage(order, opts = {}) {
   // chat and for /search_order.
   const reference = referenceFor(order.id);
   if (reference) fields.push({ name: 'Ref', value: `\`${reference}\``, inline: true });
+
+  const fulfillment = classifyFulfillment(order);
+  fields.push({ name: 'Fulfillment', value: fulfillment.label, inline: true });
   const total = orderTotal(order);
   if (total) fields.push({ name: 'Total', value: total, inline: true });
 
@@ -182,7 +186,13 @@ export function buildDiscordMessage(order, opts = {}) {
       fields.push({ name: 'Customer', value: truncate(customer, LIMITS.fieldValue), inline: false });
     }
     const location = locationLine(order);
-    if (location) fields.push({ name: 'Ships to', value: location, inline: true });
+    if (location) {
+      fields.push({
+        name: fulfillment.type === SHIPPING ? 'Ships to' : 'Customer location',
+        value: location,
+        inline: true,
+      });
+    }
   }
 
   const items = lineItemLines(order, maxLineItems);
@@ -198,7 +208,9 @@ export function buildDiscordMessage(order, opts = {}) {
   }
 
   const embed = {
-    title: truncate(`${meta.verb} ${orderName}`.trim(), LIMITS.title),
+    // The badge goes in the title because it decides what happens next: a
+    // pickup needs nobody, a shipment needs someone to pack it.
+    title: truncate(`${meta.verb} ${orderName} · ${fulfillmentBadge(fulfillment.type)}`.trim(), LIMITS.title),
     color: meta.color,
     fields: fields.slice(0, 25),
     timestamp: order.created_at || order.processed_at || new Date().toISOString(),

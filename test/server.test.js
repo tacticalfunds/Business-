@@ -100,7 +100,7 @@ test('records the purchase and notifies Discord', options, async () => {
   await server.queue.idle();
   assert.equal(await rowCount(), 1);
   assert.equal(delivered.length, 1);
-  assert.equal(delivered[0].embeds[0].title, 'Order paid #1001');
+  assert.match(delivered[0].embeds[0].title, /^Order paid #1001 · /);
 });
 
 test('marks the row notified once Discord accepts it', options, async () => {
