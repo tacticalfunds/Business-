@@ -89,15 +89,18 @@ export function classifyFulfillment(order = {}) {
 
 function decide(type, reason) {
   const label =
-    type === PICKUP ? 'Picked up in person' :
+    type === PICKUP ? 'On site' :
     type === DIGITAL ? 'Nothing to ship' :
-    'Needs shipping';
+    'Shipping';
   return { type, label, reason };
 }
 
-/** Short badge for a message title. */
+/**
+ * Leads the message title, so the first thing read is what has to happen.
+ * Upper case because it is a category, not a sentence.
+ */
 export function fulfillmentBadge(type) {
-  if (type === PICKUP) return '🏪 Pickup';
-  if (type === DIGITAL) return '💾 Digital';
-  return '📦 To ship';
+  if (type === PICKUP) return '🏪 ON SITE';
+  if (type === DIGITAL) return '💾 DIGITAL';
+  return '📦 SHIPPING';
 }

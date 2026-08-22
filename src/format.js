@@ -200,7 +200,6 @@ export function buildDiscordMessage(order, opts = {}) {
   if (reference) fields.push({ name: 'Ref', value: `\`${reference}\``, inline: true });
 
   const fulfillment = classifyFulfillment(order);
-  fields.push({ name: 'Fulfillment', value: fulfillment.label, inline: true });
   const total = orderTotal(order);
   if (total) fields.push({ name: 'Total', value: total, inline: true });
 
@@ -250,9 +249,10 @@ export function buildDiscordMessage(order, opts = {}) {
   }
 
   const embed = {
-    // The badge goes in the title because it decides what happens next: a
-    // pickup needs nobody, a shipment needs someone to pack it.
-    title: truncate(`${meta.verb} ${orderName} · ${fulfillmentBadge(fulfillment.type)}`.trim(), LIMITS.title),
+    // The badge leads the title: it is the largest text in the embed and the
+    // first thing read, and it decides what happens next — an on-site order
+    // needs nobody, a shipment needs someone to pack it.
+    title: truncate(`${fulfillmentBadge(fulfillment.type)} · ${meta.verb} ${orderName}`.trim(), LIMITS.title),
     color: ALERT_TOPICS.has(topic)
       ? meta.color
       : FULFILLMENT_COLORS[fulfillment.type] ?? meta.color,

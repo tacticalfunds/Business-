@@ -261,9 +261,12 @@ Every order is classified as one of two kinds, shown in the message title so
 it is the first thing you see:
 
 ```
-Order paid #6001 · 🏪 Pickup     pink bar,  no address — they already have it
-Order paid #6003 · 📦 To ship    green bar, full address to pack from
+🏪 ON SITE · Order paid #6001    pink bar,  no address — they already have it
+📦 SHIPPING · Order paid #6003   green bar, full address to pack from
 ```
+
+The badge leads the title, so the first thing read is what has to happen. It
+stays first even on a cancellation or refund.
 
 The embed's left bar is coloured by what has to happen next, not by topic:
 **pink** for on-site, **green** for shipping. Cancellations and refunds keep

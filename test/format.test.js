@@ -24,8 +24,8 @@ test('builds an embed with totals, item count and channel', () => {
   const message = buildDiscordMessage(order, { topic: 'orders/paid', shopDomain: 'demo.myshopify.com' });
   const embed = message.embeds[0];
 
-  assert.equal(embed.title, 'Order paid #1001 · 📦 To ship',
-    'the title carries the badge, because it decides what happens next');
+  assert.equal(embed.title, '📦 SHIPPING · Order paid #1001',
+    'the badge leads the title — it is the first thing read');
   assert.equal(field(message, 'Total').value, '$128.50');
   assert.equal(field(message, 'Items').value, '3');
   assert.equal(field(message, 'Channel').value, 'Shop app');
@@ -75,7 +75,7 @@ test('never allows @everyone, and pings only the configured role', () => {
 
 test('survives a sparse payload without throwing', () => {
   const message = buildDiscordMessage({ id: 7 }, { topic: 'orders/create' });
-  assert.equal(message.embeds[0].title, 'New order #7 · 📦 To ship');
+  assert.equal(message.embeds[0].title, '📦 SHIPPING · New order #7');
   assert.ok(Array.isArray(message.embeds[0].fields));
 });
 
@@ -83,7 +83,7 @@ test('uses a distinct colour and wording per topic', () => {
   const paid = buildDiscordMessage(order, { topic: 'orders/paid' }).embeds[0];
   const cancelled = buildDiscordMessage(order, { topic: 'orders/cancelled' }).embeds[0];
   assert.notEqual(paid.color, cancelled.color);
-  assert.match(cancelled.title, /^Order cancelled/);
+  assert.match(cancelled.title, /Order cancelled/);
 });
 
 test('money and truncation helpers', () => {
@@ -106,12 +106,10 @@ test('the title and fields distinguish a pickup from a shipment', () => {
 
   const collected = buildDiscordMessage({ ...base, source_name: 'pos' }, { topic: 'orders/paid' });
 
-  assert.match(shipped.embeds[0].title, /📦 To ship$/);
-  assert.match(collected.embeds[0].title, /🏪 Pickup$/);
+  assert.match(shipped.embeds[0].title, /^📦 SHIPPING · /);
+  assert.match(collected.embeds[0].title, /^🏪 ON SITE · /);
 
   const fieldOf = (m, n) => m.embeds[0].fields.find((f) => f.name === n);
-  assert.equal(fieldOf(shipped, 'Fulfillment').value, 'Needs shipping');
-  assert.equal(fieldOf(collected, 'Fulfillment').value, 'Picked up in person');
 
   // An address is meaningless on an order nobody is posting.
   assert.ok(fieldOf(shipped, 'Ship to'), 'a shipment says where it goes');
@@ -176,4 +174,40 @@ test('hiding customer details also hides the shipping address', () => {
 
   assert.equal(message.embeds[0].fields.find((f) => f.name === 'Ship to'), undefined);
   assert.equal(message.embeds[0].color, 0x57f287, 'still green');
+});
+
+test('the very first thing in the title is on-site or shipping', () => {
+  const items = [{ quantity: 1, title: 'Belt', price: '45.00', requires_shipping: true }];
+
+  const onSite = buildDiscordMessage(
+    { id: 1, name: '#1', total_price: '45.00', currency: 'USD', source_name: 'pos', line_items: items },
+    { topic: 'orders/paid' }
+  );
+  const shipping = buildDiscordMessage(
+    { id: 2, name: '#2', total_price: '45.00', currency: 'USD',
+      shipping_lines: [{ title: 'Standard' }],
+      shipping_address: { address1: '9 Elm St', city: 'Portland', zip: '97201' },
+      line_items: items },
+    { topic: 'orders/paid' }
+  );
+
+  assert.equal(onSite.embeds[0].title, '🏪 ON SITE · Order paid #1');
+  assert.equal(shipping.embeds[0].title, '📦 SHIPPING · Order paid #2');
+
+  // Even on an exception topic, the handover type still leads.
+  const cancelled = buildDiscordMessage(
+    { id: 3, name: '#3', total_price: '45.00', currency: 'USD', source_name: 'pos', line_items: items },
+    { topic: 'orders/cancelled' }
+  );
+  assert.match(cancelled.embeds[0].title, /^🏪 ON SITE · Order cancelled/);
+});
+
+test('the redundant Fulfillment field is gone — title, colour and address say it', () => {
+  const message = buildDiscordMessage(
+    { id: 1, name: '#1', total_price: '45.00', currency: 'USD', source_name: 'pos',
+      line_items: [{ quantity: 1, title: 'Belt', price: '45.00' }] },
+    { topic: 'orders/paid' }
+  );
+  assert.equal(message.embeds[0].fields.find((f) => f.name === 'Fulfillment'), undefined);
+  assert.match(message.embeds[0].title, /ON SITE/);
 });

@@ -84,6 +84,6 @@ test('every classification explains itself', () => {
 test('badges are distinct per type', () => {
   const badges = [PICKUP, SHIPPING, DIGITAL].map(fulfillmentBadge);
   assert.equal(new Set(badges).size, 3);
-  assert.match(fulfillmentBadge(PICKUP), /Pickup/);
-  assert.match(fulfillmentBadge(SHIPPING), /ship/i);
+  assert.match(fulfillmentBadge(PICKUP), /ON SITE/);
+  assert.match(fulfillmentBadge(SHIPPING), /SHIPPING/);
 });
