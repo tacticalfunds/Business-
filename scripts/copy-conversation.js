@@ -30,6 +30,10 @@
  * Usage is in the README, under "Transcribing a DM with a friend".
  */
 (async () => {
+  // If anything below throws, the previous version failed completely
+  // silently — no badge, no alert, nothing to tell you it even ran. This
+  // guarantees you see *something* either way.
+  try {
   const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
   const pad = (n) => String(n).padStart(2, '0');
 
@@ -252,4 +256,8 @@
       : `Save ${messages.length} messages`,
     () => saveChunk(0)
   );
+  } catch (error) {
+    document.getElementById('__transcript_grab_status')?.remove();
+    alert('copy-conversation.js hit an error:\n\n' + (error?.stack || error?.message || String(error)));
+  }
 })();
