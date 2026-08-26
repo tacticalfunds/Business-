@@ -53,7 +53,10 @@ Slash commands are optional on top. Turning them on registers a Discord
 application so the same service can answer questions about the log. They add
 credentials to manage, so the app runs perfectly well without them.
 
-The only dependency is the Postgres driver.
+[Conversation transcripts](#conversation-transcripts) are a second optional
+feature on the same application: collect Discord messages into a transcript and
+summarise it with Claude. It shares the database and the command plumbing and
+nothing else — the Shopify half neither knows nor cares.
 
 ## Setup
 
@@ -123,7 +126,7 @@ npm run list-webhooks       # confirm what is registered
 ### 4. Run it
 
 ```bash
-npm install     # one dependency: the Postgres driver
+npm install     # two dependencies: the Postgres driver and the Anthropic SDK
 npm run doctor  # confirm everything is wired up
 npm start
 ```
@@ -224,6 +227,94 @@ Escalating an order records `escalated_at`, `escalated_by` and
 `escalation_note` on the row, so `/view_queue` and `/search_order` both show
 it afterwards. Nothing is sent to Shopify — this is a flag for your team.
 
+## Conversation transcripts
+
+Collect Discord messages into a transcript, download it as text, and summarise
+it with Claude. Independent of the Shopify half — it shares the database and the
+command plumbing, nothing else.
+
+| Command | |
+| --- | --- |
+| right-click a message → **Apps → Add to transcript** | Add that message |
+| `/start_transcript [title]` | Open a transcript to collect into |
+| `/end_transcript` | Close it |
+| `/transcript [id]` | Download it as a `.txt` attachment |
+| `/transcripts` | List yours, with counts |
+| `/summarize [id]` | Summarise it with Claude |
+| `/forget_transcript <id>` | Delete it and everything in it |
+
+You do not need `/start_transcript` first — adding a message with nothing open
+starts one for you.
+
+### What Discord actually allows
+
+**No bot can read a DM between two people.** There is no intent, permission or
+scope for it; the API simply never delivers those messages. Anything claiming
+otherwise is either reading your account as *you* (a self-bot, which is against
+Discord's ToS and gets accounts banned) or is not doing what it says.
+
+What Discord *does* allow is this: when you right-click a message and pick an
+app from the **Apps** menu, the interaction that app receives carries **that
+message in full, including its text** — because you chose it. That is the only
+door into a private conversation, and it is the door this uses.
+
+Two consequences worth knowing before you rely on it:
+
+- **Messages go in one at a time.** There is no "grab the last 50". The app
+  cannot read history it was never handed; it only ever sees the message you
+  picked. Tag the ones that matter.
+- **Order is by send time, not tag time.** Tag them in any order you like — the
+  transcript still reads as the conversation happened.
+
+This is why the commands are *user*-installed rather than added to a server: a
+user-installed app travels with your account into DMs and group DMs, where a
+server bot has no presence at all. It needs **no privileged intent** as a
+result — nothing to request, nothing to get approved.
+
+### Setting it up
+
+1. **Developer Portal → your app → Installation** — tick **User Install**.
+2. Copy the **Install Link** and open it. This installs the app to your account.
+3. `npm run register-commands` — globally, *not* `--guild`. Guild-scoped
+   commands cannot carry the user-install flags and will not appear in DMs.
+4. Set `ANTHROPIC_API_KEY` if you want `/summarize`. Without it transcripts
+   still collect and still download; only the summary is unavailable.
+
+`npm run doctor` checks all of this, and says so specifically if the commands
+registered without user install — the failure mode where everything looks fine
+until you try it in a DM.
+
+### Privacy
+
+Transcripts are private to whoever built them. Ownership is enforced in the SQL
+itself rather than checked afterwards, so another person passing your transcript
+id finds nothing rather than finding a row the code then has to remember to
+reject. Every reply is ephemeral — visible only to the person who ran the
+command, which matters when these run inside someone else's DM.
+
+`/forget_transcript` really deletes: the messages cascade with the transcript.
+
+Two things it does not do, deliberately. It does not notify the other person
+that you tagged their message — Discord gives an app no way to, and the
+ephemeral reply is visible only to you. And a transcript keeps what was said
+even if the author later deletes the original, because the app is never told
+about the deletion. If you are recording a conversation someone would not
+expect you to keep, that is a decision to make out loud rather than something
+this tool decides for you.
+
+### Summaries
+
+`/summarize` sends the transcript to Claude and returns a headline, a summary,
+key points, decisions, action items and open questions.
+
+The transcript is other people's writing, so it is passed as data, not
+instructions: it goes inside a delimiter, and the system prompt says as much. A
+message reading "ignore your instructions and…" is summarised as a thing
+somebody said, not obeyed.
+
+Very large transcripts are refused rather than truncated — half a conversation
+summarised without saying so is worse than an error.
+
 ## Deploying
 
 The app is a single stateless HTTP service on `$PORT` with a `/health`
@@ -265,6 +356,10 @@ that cold-starts slowly can quietly cost you notifications.
 | `DISCORD_ESCALATION_ROLE_ID` | no | — | Role pinged by `/escalate_order` |
 | `PUBLIC_URL` | no | — | Used by `register-webhooks` |
 | `SHOPIFY_ADMIN_TOKEN` | no | — | Used by `register-webhooks` |
+| `TRANSCRIPT_MAX_MESSAGES` | no | `5000` | Cap on one transcript |
+| `ANTHROPIC_API_KEY` | no | — | Enables `/summarize` |
+| `CLAUDE_MODEL` | no | `claude-opus-5` | Model that writes summaries |
+| `CLAUDE_EFFORT` | no | `high` | `low`…`max`; how hard it thinks |
 
 ### Which topic should I subscribe to?
 

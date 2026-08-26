@@ -93,5 +93,16 @@ export function loadConfig(env = process.env) {
     // endpoint. No public URL, no Interactions Endpoint URL to configure.
     // Default on whenever a bot token is present.
     useGateway: bool(env.DISCORD_GATEWAY, true),
+
+    // Conversation transcripts. No privileged intent is involved: messages
+    // only ever arrive through a message context menu command, which carries
+    // the message the person picked.
+    transcriptMaxMessages: Number(env.TRANSCRIPT_MAX_MESSAGES || 5000),
+
+    // Claude, for summarising a transcript. Without a key transcripts still
+    // collect and still download as text; only the summary is out.
+    anthropicApiKey: env.ANTHROPIC_API_KEY?.trim() || '',
+    claudeModel: env.CLAUDE_MODEL?.trim() || 'claude-opus-5',
+    claudeEffort: env.CLAUDE_EFFORT?.trim() || 'high',
   };
 }

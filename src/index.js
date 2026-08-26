@@ -3,6 +3,7 @@ import { loadConfig, loadDotEnv } from './config.js';
 import { createServer } from './server.js';
 import { createPool, createStore } from './store.js';
 import { createGateway } from './gateway.js';
+import { createSummarizer } from './claude.js';
 
 loadDotEnv();
 
@@ -28,7 +29,21 @@ try {
   process.exit(1);
 }
 
-const server = createServer(config, { store });
+// Transcript summaries are optional: without a key the app still collects
+// transcripts and still hands them back as text, it just cannot summarise.
+let summarizer = null;
+if (config.anthropicApiKey) {
+  summarizer = createSummarizer({
+    apiKey: config.anthropicApiKey,
+    model: config.claudeModel,
+    effort: config.claudeEffort,
+  });
+  console.log(`[startup] /summarize using ${config.claudeModel} (effort: ${config.claudeEffort})`);
+} else {
+  console.log('[startup] /summarize disabled (no ANTHROPIC_API_KEY)');
+}
+
+const server = createServer(config, { store, summarizer });
 
 /**
  * Slash commands arrive one of two ways.

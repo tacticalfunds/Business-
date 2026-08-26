@@ -1,7 +1,7 @@
 {
   "name": "shopify-discord-notifier",
   "version": "1.0.0",
-  "description": "Posts a Discord message whenever an order comes in on Shopify (including Shop app orders).",
+  "description": "Posts a Discord message whenever an order comes in on Shopify (including Shop app orders), and collects Discord conversations into transcripts summarised by Claude.",
   "type": "module",
   "private": true,
   "engines": {
@@ -24,6 +24,7 @@
     "doctor": "node scripts/doctor.js"
   },
   "dependencies": {
+    "@anthropic-ai/sdk": "^0.121.0",
     "pg": "^8.23.0"
   }
 }

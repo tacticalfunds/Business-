@@ -3,6 +3,7 @@ import { toCsv } from './csv.js';
 import { EPHEMERAL } from './interactions.js';
 import { buildSampleOrder } from './sample-order.js';
 import { classifyFulfillment } from './fulfillment.js';
+import { TRANSCRIPT_COMMANDS } from './transcript-commands.js';
 
 /**
  * Slash command implementations.
@@ -652,4 +653,5 @@ export const COMMANDS = {
   test_order: testOrder,
   ship,
   clear_tests: clearTests,
+  ...TRANSCRIPT_COMMANDS,
 };

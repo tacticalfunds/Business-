@@ -36,7 +36,10 @@ function send(res, status, body = '') {
   res.end(body);
 }
 
-export function createServer(config, { store, log = console, send: deliver = sendToDiscord } = {}) {
+export function createServer(
+  config,
+  { store, summarizer = null, log = console, send: deliver = sendToDiscord } = {}
+) {
   if (!store) throw new Error('createServer requires a store');
 
   const queue = createQueue({
@@ -81,7 +84,7 @@ export function createServer(config, { store, log = console, send: deliver = sen
     res.end(payload);
   }
 
-  const commandRunner = createCommandRunner({ store, queue, config, log });
+  const commandRunner = createCommandRunner({ store, queue, config, summarizer, log });
 
   async function handleInteractions(req, res) {
     if (req.method !== 'POST') return send(res, 405, 'Method not allowed');

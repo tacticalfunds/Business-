@@ -205,6 +205,46 @@ if (appId && botToken) {
   warn('Registered commands', 'need DISCORD_APPLICATION_ID and DISCORD_BOT_TOKEN to check');
 }
 
+/* ── Transcripts ──────────────────────────────────────────────────────── */
+
+if (has('ANTHROPIC_API_KEY')) {
+  const model = env.CLAUDE_MODEL?.trim() || 'claude-opus-5';
+  ok('Transcript summaries', `enabled (${model})`);
+} else {
+  warn(
+    'Transcript summaries',
+    'ANTHROPIC_API_KEY not set — transcripts still collect, /summarize is off'
+  );
+}
+
+// The transcript commands only reach DMs when the app is user-installable, and
+// a guild-only registration silently leaves them out of every DM.
+if (appId && botToken) {
+  try {
+    const response = await fetch(
+      `https://discord.com/api/v10/applications/${appId}/commands`,
+      { headers: { authorization: `Bot ${botToken}` } }
+    );
+    if (response.ok) {
+      const commands = await response.json();
+      const menu = commands.find((c) => c.name === 'Add to transcript');
+      if (!menu) {
+        warn('Transcript commands', 'not registered — run `npm run register-commands`');
+      } else if (!menu.integration_types?.includes(1)) {
+        bad(
+          'Transcript commands',
+          'registered without user install — they will not work in DMs. ' +
+            'Enable User Install in the Developer Portal, then re-register.'
+        );
+      } else {
+        ok('Transcript commands', 'registered and user-installable');
+      }
+    }
+  } catch {
+    /* the command check above already reported an unreachable Discord */
+  }
+}
+
 /* ── Report ───────────────────────────────────────────────────────────── */
 
 const ICON = { ok: '✅', warn: '⚠️ ', bad: '❌' };

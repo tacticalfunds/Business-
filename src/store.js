@@ -101,6 +101,50 @@ const SCHEMA = `
   );
 
   CREATE INDEX IF NOT EXISTS command_log_ran_at_idx ON command_log (ran_at DESC);
+
+  -- Conversation transcripts.
+  --
+  -- Discord never hands an app the contents of a DM between two people. The
+  -- one exception is a message context menu command: when someone right-clicks
+  -- a message and picks our app, the interaction carries that message in full.
+  -- So a transcript is assembled a message at a time, by its owner, out of
+  -- messages they chose to add. Nothing arrives here any other way.
+  CREATE TABLE IF NOT EXISTS transcript_sessions (
+    id         BIGSERIAL PRIMARY KEY,
+    owner_id   TEXT NOT NULL,
+    owner      TEXT,
+    title      TEXT,
+    started_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    ended_at   TIMESTAMPTZ
+  );
+
+  -- One open transcript per person, enforced by the database rather than by a
+  -- read-then-write check that two quick taps could both pass.
+  CREATE UNIQUE INDEX IF NOT EXISTS transcript_sessions_open_idx
+    ON transcript_sessions (owner_id) WHERE ended_at IS NULL;
+  CREATE INDEX IF NOT EXISTS transcript_sessions_owner_idx
+    ON transcript_sessions (owner_id, started_at DESC);
+
+  CREATE TABLE IF NOT EXISTS transcript_messages (
+    id          BIGSERIAL PRIMARY KEY,
+    session_id  BIGINT NOT NULL REFERENCES transcript_sessions (id) ON DELETE CASCADE,
+    message_id  TEXT NOT NULL,
+    channel_id  TEXT,
+    guild_id    TEXT,
+    author_id   TEXT,
+    author      TEXT,
+    content     TEXT NOT NULL,
+    attachments INTEGER NOT NULL DEFAULT 0,
+    sent_at     TIMESTAMPTZ NOT NULL,
+    added_at    TIMESTAMPTZ NOT NULL DEFAULT now(),
+    -- Adding the same message twice is a slip, not a second line.
+    UNIQUE (session_id, message_id)
+  );
+
+  -- Ordered by when the message was sent, not when it was added, so tagging
+  -- messages out of order still reads as the conversation.
+  CREATE INDEX IF NOT EXISTS transcript_messages_session_idx
+    ON transcript_messages (session_id, sent_at);
 `;
 
 /**
@@ -698,6 +742,155 @@ export function createStore(pool) {
     async topProducts(since, limit = 5) {
       const rows = await this.productSales({ since });
       return rows.slice(0, limit);
+    },
+
+    /* ── Conversation transcripts ─────────────────────────────────────── */
+
+    /**
+     * Opens a transcript for someone. Returns null when they already have one
+     * open — the partial unique index decides that, so two quick taps cannot
+     * both win.
+     */
+    async openTranscript({ ownerId, owner, title }) {
+      const result = await pool.query(
+        `INSERT INTO transcript_sessions (owner_id, owner, title)
+         VALUES ($1,$2,$3)
+         ON CONFLICT (owner_id) WHERE ended_at IS NULL DO NOTHING
+         RETURNING id, owner_id, owner, title, started_at`,
+        [String(ownerId), owner || null, title || null]
+      );
+      return result.rows[0] || null;
+    },
+
+    /** Someone's open transcript, if they have one. */
+    async openTranscriptFor(ownerId) {
+      const result = await pool.query(
+        `SELECT id, owner_id, owner, title, started_at
+           FROM transcript_sessions
+          WHERE owner_id = $1 AND ended_at IS NULL`,
+        [String(ownerId)]
+      );
+      return result.rows[0] || null;
+    },
+
+    /**
+     * Adds one message to a transcript.
+     * @returns {Promise<boolean>} false when this message is already in it.
+     */
+    async addTranscriptMessage({
+      sessionId, messageId, channelId, guildId,
+      authorId, author, content, attachments = 0, sentAt,
+    }) {
+      const result = await pool.query(
+        `INSERT INTO transcript_messages
+           (session_id, message_id, channel_id, guild_id,
+            author_id, author, content, attachments, sent_at)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)
+         ON CONFLICT (session_id, message_id) DO NOTHING
+         RETURNING id`,
+        [
+          sessionId,
+          String(messageId),
+          channelId ? String(channelId) : null,
+          guildId ? String(guildId) : null,
+          authorId ? String(authorId) : null,
+          author || null,
+          content,
+          Number.isFinite(attachments) ? attachments : 0,
+          timestamp(sentAt) || new Date().toISOString(),
+        ]
+      );
+      return result.rowCount > 0;
+    },
+
+    /** Closes someone's open transcript. Returns null if they had none. */
+    async closeTranscript(ownerId) {
+      const result = await pool.query(
+        `UPDATE transcript_sessions
+            SET ended_at = now()
+          WHERE owner_id = $1 AND ended_at IS NULL
+          RETURNING id, owner_id, owner, title, started_at, ended_at`,
+        [String(ownerId)]
+      );
+      return result.rows[0] || null;
+    },
+
+    /**
+     * Finds one of someone's transcripts. A bare number is an id; anything
+     * else means "the one I am working on, or my most recent".
+     *
+     * Scoped to the owner in the query itself, not checked afterwards: a
+     * transcript is private, and passing someone else's id must find nothing
+     * rather than find a row we then remember to reject.
+     */
+    async findTranscript(query, ownerId) {
+      const trimmed = String(query || '').trim().replace(/^#/, '');
+      if (/^\d+$/.test(trimmed)) {
+        const result = await pool.query(
+          'SELECT * FROM transcript_sessions WHERE id = $1 AND owner_id = $2',
+          [Number(trimmed), String(ownerId)]
+        );
+        return result.rows[0] || null;
+      }
+      const result = await pool.query(
+        `SELECT * FROM transcript_sessions
+          WHERE owner_id = $1
+          ORDER BY (ended_at IS NULL) DESC, started_at DESC
+          LIMIT 1`,
+        [String(ownerId)]
+      );
+      return result.rows[0] || null;
+    },
+
+    /** Everything in one transcript, in the order the messages were sent. */
+    async transcriptMessages(sessionId, limit = 10_000) {
+      const result = await pool.query(
+        `SELECT author, author_id, channel_id, guild_id, content,
+                attachments, sent_at
+           FROM transcript_messages
+          WHERE session_id = $1
+          ORDER BY sent_at, id
+          LIMIT $2`,
+        [sessionId, limit]
+      );
+      return result.rows;
+    },
+
+    /** How many messages a transcript holds. */
+    async transcriptMessageCount(sessionId) {
+      const result = await pool.query(
+        'SELECT count(*)::int AS n FROM transcript_messages WHERE session_id = $1',
+        [sessionId]
+      );
+      return result.rows[0].n;
+    },
+
+    /** Someone's transcripts with their message counts, newest first. */
+    async recentTranscripts(ownerId, limit = 10) {
+      const result = await pool.query(
+        `SELECT s.id, s.title, s.started_at, s.ended_at,
+                count(m.id)::int AS message_count
+           FROM transcript_sessions s
+           LEFT JOIN transcript_messages m ON m.session_id = s.id
+          WHERE s.owner_id = $1
+          GROUP BY s.id
+          ORDER BY s.started_at DESC
+          LIMIT $2`,
+        [String(ownerId), limit]
+      );
+      return result.rows;
+    },
+
+    /**
+     * Deletes a transcript and everything in it. Owner-scoped for the same
+     * reason findTranscript is. The cascade means "forget this" really does.
+     */
+    async forgetTranscript(sessionId, ownerId) {
+      const result = await pool.query(
+        'DELETE FROM transcript_sessions WHERE id = $1 AND owner_id = $2',
+        [sessionId, String(ownerId)]
+      );
+      return result.rowCount > 0;
     },
 
     async close() {

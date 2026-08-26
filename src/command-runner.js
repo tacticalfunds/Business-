@@ -1,4 +1,5 @@
 import { COMMANDS } from './commands.js';
+import { ADD_TO_TRANSCRIPT } from './transcript-commands.js';
 import { EPHEMERAL, optionsOf, invokerOf, followUp, followUpWithFile } from './interactions.js';
 
 /**
@@ -13,6 +14,10 @@ import { EPHEMERAL, optionsOf, invokerOf, followUp, followUpWithFile } from './i
 /** These answer privately: ops noise, or personal data. */
 const QUIET = new Set([
   'view_queue', 'search_order', 'customer', 'diagnose', 'last_received', 'escalations',
+  // A transcript is the invoker's own notebook, and these commands run inside
+  // other people's DMs. Every answer stays private to whoever ran it.
+  'start_transcript', 'end_transcript', 'transcript', 'transcripts', 'summarize',
+  'forget_transcript', ADD_TO_TRANSCRIPT,
 ]);
 
 export const isQuiet = (name) => QUIET.has(name);
@@ -21,7 +26,7 @@ export function deferPayload(name) {
   return { type: 5, data: isQuiet(name) ? { flags: EPHEMERAL } : {} };
 }
 
-export function createCommandRunner({ store, queue, config, log = console }) {
+export function createCommandRunner({ store, queue, config, summarizer = null, log = console }) {
   /**
    * Acknowledges an interaction received over the gateway. The HTTP route
    * does this with its response instead, so it never calls this.
@@ -61,7 +66,9 @@ export function createCommandRunner({ store, queue, config, log = console }) {
     const started = Date.now();
 
     try {
-      const result = await handler({ store, queue, config, options, invoker });
+      const result = await handler({
+        store, queue, config, options, invoker, interaction, summarizer,
+      });
 
       if (result?.file) {
         await followUpWithFile(config.discordApplicationId, token, result.message, result.file);
