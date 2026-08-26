@@ -102,5 +102,10 @@
   link.remove();
   setTimeout(() => URL.revokeObjectURL(url), 10_000);
 
-  alert(`Saved ${lines.length} messages. Attach the downloaded file to /import_transcript.`);
+  alert(
+    `Saved ${lines.length} messages — only what's rendered on screen right now, ` +
+      "which is normally all Discord keeps in memory at once. For more, scroll up " +
+      'and run this again; nothing gets duplicated. Attach every file you save to ' +
+      '/import_transcript.'
+  );
 })();
