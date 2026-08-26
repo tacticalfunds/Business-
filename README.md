@@ -240,11 +240,34 @@ command plumbing, nothing else.
 | `/end_transcript` | Close it |
 | `/transcript [id]` | Download it as a `.txt` attachment |
 | `/transcripts` | List yours, with counts |
+| `/import_transcript <file> [title]` | Import a whole conversation from a file |
 | `/summarize [id]` | Summarise it with Claude |
 | `/forget_transcript <id>` | Delete it and everything in it |
 
 You do not need `/start_transcript` first — adding a message with nothing open
 starts one for you.
+
+### Transcribing a DM with a friend
+
+The common case, two ways round.
+
+**A few messages — tag them.** Right-click each one → **Apps → Add to
+transcript**. Both sides of the conversation, since you can tag their messages
+as readily as your own.
+
+**A whole conversation — import it.** Drag-select across the messages in
+Discord, copy, paste into a `.txt` file, then `/import_transcript file:<that
+file>`. This is the fast path for anything longer than a handful of messages,
+and it captures both people.
+
+**A conversation too old to scroll to — use your data package.** **Settings →
+Data & Privacy → Request all of my Data**, wait for the email, and import the
+`messages.csv` for that DM. One caveat that matters: the package contains only
+the messages *you* sent, so importing it alone attributes the whole thing to
+you. Ask your friend to export theirs and import that too — the two halves
+interleave by timestamp into the complete conversation. `/import_transcript`
+says so when it detects a package, rather than leaving you with a lopsided
+transcript that looks complete.
 
 ### What Discord actually allows
 
@@ -262,7 +285,8 @@ Two consequences worth knowing before you rely on it:
 
 - **Messages go in one at a time.** There is no "grab the last 50". The app
   cannot read history it was never handed; it only ever sees the message you
-  picked. Tag the ones that matter.
+  picked. Tag the ones that matter — or use `/import_transcript` below, which
+  reads a conversation you have already copied out yourself.
 - **Order is by send time, not tag time.** Tag them in any order you like — the
   transcript still reads as the conversation happened.
 
@@ -314,6 +338,25 @@ somebody said, not obeyed.
 
 Very large transcripts are refused rather than truncated — half a conversation
 summarised without saying so is worse than an error.
+
+### Importing
+
+`/import_transcript` reads three shapes and says which one it found:
+
+| Shape | Where it comes from |
+| --- | --- |
+| `Alice — Today at 5:41 PM` blocks | Selecting messages in Discord and copying |
+| `messages.csv` | Your Discord data package |
+| `[2026-08-26 17:41] Alice: …` | A transcript this app exported |
+
+Importing the same file twice adds nothing the second time: each imported
+message gets an id derived from its author, timestamp and text, so re-running
+an import is safe.
+
+It reports what it had to assume rather than burying it. A data package is
+flagged as one-sided. Lines that said only "Today" or "Yesterday" carry no
+date, so they are anchored to the import date and called out — the times are
+right, the dates may not be.
 
 ## Deploying
 

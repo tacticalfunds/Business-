@@ -6,7 +6,7 @@
  * tries a command in a DM and it simply is not there.
  */
 
-const OPTION = { STRING: 3, INTEGER: 4 };
+const OPTION = { STRING: 3, INTEGER: 4, ATTACHMENT: 11 };
 
 /** Application command types. 1 is a slash command; 3 is a message context menu. */
 const TYPE = { CHAT_INPUT: 1, MESSAGE: 3 };
@@ -223,6 +223,25 @@ const COMMANDS = [
       {
         name: 'transcript',
         description: 'Transcript id (default: the one you are working on)',
+        type: OPTION.STRING,
+        required: false,
+      },
+    ],
+  },
+  {
+    name: 'import_transcript',
+    description: 'Import a whole conversation from a file',
+    ...ANYWHERE,
+    options: [
+      {
+        name: 'file',
+        description: 'Messages copied from Discord, a data package messages.csv, or an export',
+        type: OPTION.ATTACHMENT,
+        required: true,
+      },
+      {
+        name: 'title',
+        description: 'Title, if this starts a new transcript',
         type: OPTION.STRING,
         required: false,
       },

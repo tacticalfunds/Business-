@@ -17,7 +17,7 @@ const QUIET = new Set([
   // A transcript is the invoker's own notebook, and these commands run inside
   // other people's DMs. Every answer stays private to whoever ran it.
   'start_transcript', 'end_transcript', 'transcript', 'transcripts', 'summarize',
-  'forget_transcript', ADD_TO_TRANSCRIPT,
+  'forget_transcript', 'import_transcript', ADD_TO_TRANSCRIPT,
 ]);
 
 export const isQuiet = (name) => QUIET.has(name);

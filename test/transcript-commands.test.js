@@ -300,6 +300,145 @@ test('forgetting demands an explicit id rather than guessing', async () => {
   assert.match(textOf(reply), /Which transcript/);
 });
 
+/* ── Importing a file ──────────────────────────────────────────────────── */
+
+const COPIED = `Alice — Today at 5:41 PM
+hey are we still on for friday
+Bob — Today at 5:42 PM
+yeah works for me`;
+
+/** Stands in for the Discord CDN the attachment is fetched from. */
+function withDownload(body, { status = 200, size = body.length } = {}) {
+  const original = globalThis.fetch;
+  globalThis.fetch = async () => ({
+    ok: status === 200,
+    status,
+    async text() {
+      return body;
+    },
+  });
+  return {
+    interaction: {
+      channel_id: '42',
+      data: { resolved: { attachments: { a1: { url: 'https://cdn.test/a.txt', size } } } },
+    },
+    restore: () => {
+      globalThis.fetch = original;
+    },
+  };
+}
+
+test('imports a conversation copied out of Discord', async () => {
+  const { interaction, restore } = withDownload(COPIED);
+  try {
+    const reply = await run('import_transcript', {
+      store, invoker: alice, options: { title: 'Friday' }, interaction,
+    });
+    assert.match(textOf(reply), /Read \*\*2\*\* messages/);
+    assert.match(textOf(reply), /copied from Discord/);
+    assert.equal(store.messages.length, 2);
+    assert.deepEqual(store.messages.map((m) => m.author), ['Alice', 'Bob']);
+  } finally {
+    restore();
+  }
+});
+
+test('importing the same file twice adds nothing the second time', async () => {
+  const { interaction, restore } = withDownload(COPIED);
+  try {
+    await run('import_transcript', { store, invoker: alice, options: {}, interaction });
+    const reply = await run('import_transcript', { store, invoker: alice, options: {}, interaction });
+    assert.equal(store.messages.length, 2);
+    assert.match(textOf(reply), /already in it and were skipped/);
+  } finally {
+    restore();
+  }
+});
+
+test('imported messages land in the transcript already open', async () => {
+  const { interaction, restore } = withDownload(COPIED);
+  try {
+    await run('start_transcript', { store, invoker: alice, options: { title: 'Existing' } });
+    await run('import_transcript', { store, invoker: alice, options: {}, interaction });
+    assert.equal(store.sessions.length, 1);
+    assert.equal(store.sessions[0].title, 'Existing');
+  } finally {
+    restore();
+  }
+});
+
+test('warns that a data package is one-sided', async () => {
+  const csv =
+    'ID,Timestamp,Contents,Attachments\n1,2026-08-26T17:41:00+00:00,"hi",\n';
+  const { interaction, restore } = withDownload(csv);
+  try {
+    const reply = await run('import_transcript', { store, invoker: alice, options: {}, interaction });
+    assert.match(textOf(reply), /only messages \*\*you\*\* sent/);
+    assert.match(textOf(reply), /friend can export theirs/);
+  } finally {
+    restore();
+  }
+});
+
+test('warns when dates had to be guessed', async () => {
+  const { interaction, restore } = withDownload(COPIED);
+  try {
+    const reply = await run('import_transcript', { store, invoker: alice, options: {}, interaction });
+    assert.match(textOf(reply), /anchored to today/);
+  } finally {
+    restore();
+  }
+});
+
+test('says so when the file is not a conversation', async () => {
+  const { interaction, restore } = withDownload('some unrelated prose');
+  try {
+    const reply = await run('import_transcript', { store, invoker: alice, options: {}, interaction });
+    assert.equal(store.messages.length, 0);
+    assert.match(textOf(reply), /Nothing in that file looked like a conversation/);
+  } finally {
+    restore();
+  }
+});
+
+test('refuses an oversized file without downloading it', async () => {
+  const { interaction, restore } = withDownload(COPIED, { size: 99 * 1024 * 1024 });
+  try {
+    const reply = await run('import_transcript', { store, invoker: alice, options: {}, interaction });
+    assert.match(textOf(reply), /File too large/);
+  } finally {
+    restore();
+  }
+});
+
+test('reports a failed download instead of throwing', async () => {
+  const { interaction, restore } = withDownload('', { status: 404 });
+  try {
+    const reply = await run('import_transcript', { store, invoker: alice, options: {}, interaction });
+    assert.match(textOf(reply), /Could not read that file/);
+  } finally {
+    restore();
+  }
+});
+
+test('asks for a file when none is attached', async () => {
+  const reply = await run('import_transcript', {
+    store, invoker: alice, options: {}, interaction: { data: {} },
+  });
+  assert.match(textOf(reply), /Attach the file/);
+});
+
+test('an imported conversation reads back in send order', async () => {
+  const { interaction, restore } = withDownload(COPIED);
+  try {
+    await run('import_transcript', { store, invoker: alice, options: {}, interaction });
+    const { file } = await run('transcript', { store, invoker: alice, options: {} });
+    assert.ok(file.content.indexOf('still on for friday') < file.content.indexOf('works for me'));
+  } finally {
+    restore();
+  }
+});
+
 /* ── Summaries ─────────────────────────────────────────────────────────── */
 
 const summary = {

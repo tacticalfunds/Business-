@@ -1,4 +1,5 @@
 import { EPHEMERAL } from './interactions.js';
+import { parseConversation, syntheticId } from './transcript-import.js';
 import {
   targetMessageOf,
   rejectReason,
@@ -294,6 +295,112 @@ export async function summarize({ store, config, options, invoker, summarizer })
   };
 }
 
+/** Biggest file we will pull down and parse. */
+const MAX_IMPORT_BYTES = 5 * 1024 * 1024;
+
+/** /import_transcript <file> [title] — read a whole conversation from a file. */
+export async function importTranscript({ store, config, options, invoker, interaction }) {
+  const attachment = Object.values(interaction.data?.resolved?.attachments || {})[0];
+  if (!attachment?.url) {
+    return reply('Attach the file to import.', { title: 'No file', color: COLORS.warn });
+  }
+  if (attachment.size > MAX_IMPORT_BYTES) {
+    return reply(
+      `That file is ${(attachment.size / 1024 / 1024).toFixed(1)} MB. The limit is 5 MB — ` +
+        'split it and import each part.',
+      { title: 'File too large', color: COLORS.warn }
+    );
+  }
+
+  let text;
+  try {
+    const response = await fetch(attachment.url);
+    if (!response.ok) throw new Error(`Discord returned ${response.status}`);
+    text = await response.text();
+  } catch (error) {
+    return reply(`Could not read that file: ${error.message}`, {
+      title: 'Download failed',
+      color: COLORS.bad,
+    });
+  }
+
+  const { messages, format, oneSided } = parseConversation(text, { fallbackAuthor: invoker.name });
+
+  if (!messages.length) {
+    return reply(
+      'Nothing in that file looked like a conversation. It reads three shapes:\n' +
+        '• messages selected in Discord and copied\n' +
+        '• `messages.csv` from your Discord data package\n' +
+        '• a transcript this app exported',
+      { title: 'Could not read it', color: COLORS.warn }
+    );
+  }
+
+  let session = await store.openTranscriptFor(invoker.id);
+  if (!session) {
+    session = await store.openTranscript({
+      ownerId: invoker.id,
+      owner: invoker.name,
+      title: options.title,
+    });
+  }
+
+  const already = await store.transcriptMessageCount(session.id);
+  const room = config.transcriptMaxMessages - already;
+  if (room <= 0) {
+    return reply(
+      `This transcript is full at ${config.transcriptMaxMessages} messages. ` +
+        'Run `/end_transcript` and start a new one.',
+      { title: 'Transcript full', color: COLORS.warn }
+    );
+  }
+
+  let added = 0;
+  let duplicates = 0;
+  for (const message of messages.slice(0, room)) {
+    const stored = await store.addTranscriptMessage({
+      sessionId: session.id,
+      messageId: syntheticId(message),
+      channelId: interaction.channel_id || null,
+      author: message.author,
+      content: message.content,
+      attachments: message.attachments,
+      sentAt: message.sentAt,
+    });
+    if (stored) added += 1;
+    else duplicates += 1;
+  }
+
+  // Say what was assumed. A transcript that quietly attributes half a
+  // conversation to the wrong person, or dates it to the wrong day, is worse
+  // than one that failed loudly.
+  const notes = [];
+  if (duplicates) notes.push(`${duplicates} were already in it and were skipped.`);
+  if (messages.length > room) {
+    notes.push(`Stopped at the ${config.transcriptMaxMessages}-message limit.`);
+  }
+  if (oneSided) {
+    notes.push(
+      `A data package holds only messages **you** sent, so every line is attributed to ` +
+        `${invoker.name}. Your friend can export theirs and import it here too — ` +
+        'the two halves interleave by timestamp into the full conversation.'
+    );
+  }
+  if (messages.some((message) => !message.exactDate)) {
+    notes.push(
+      'Some lines said only "Today" or "Yesterday", which carries no date. Those ' +
+        'were anchored to today, so their times are right but their dates may not be.'
+    );
+  }
+
+  return reply(
+    `Read **${added}** message${added === 1 ? '' : 's'} (${format}) into ` +
+      `*${session.title || 'your open transcript'}*.` +
+      (notes.length ? `\n\n${notes.map((note) => `• ${note}`).join('\n')}` : ''),
+    { title: 'Imported', color: COLORS.good }
+  );
+}
+
 export const TRANSCRIPT_COMMANDS = {
   [ADD_TO_TRANSCRIPT]: addToTranscript,
   start_transcript: startTranscript,
@@ -302,4 +409,5 @@ export const TRANSCRIPT_COMMANDS = {
   transcripts,
   summarize,
   forget_transcript: forgetTranscript,
+  import_transcript: importTranscript,
 };
