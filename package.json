@@ -21,7 +21,8 @@
     "rebuild-customers": "node scripts/rebuild-customers.js",
     "forget-customer": "node scripts/forget-customer.js",
     "ledger": "node scripts/export-ledger.js",
-    "doctor": "node scripts/doctor.js"
+    "doctor": "node scripts/doctor.js",
+    "bookmarklet": "node scripts/make-bookmarklet.js"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^0.121.0",

@@ -162,3 +162,64 @@ test('the same words from different people get different ids', () => {
   const two = { sentAt: '2026-08-26T17:41:00.000Z', author: 'Bob', content: 'ok' };
   assert.notEqual(syntheticId(one), syntheticId(two));
 });
+
+/* ── Output of scripts/copy-conversation.js ────────────────────────────── */
+
+// Shaped exactly as the browser snippet writes it, with the display names
+// from a real conversation — unusual unicode is the norm in Discord names,
+// not the exception.
+const SNIPPET_OUTPUT = `Transcript: Discord | @via ε˂ °Ω°˃ʒ.'.
+Messages: 5
+────────────────────────────────────────────────────────────
+
+[2026-08-26 01:28] via ε˂ °Ω°˃ʒ.'.: AWW
+    SO GLAD U DIDNT GET KIDNAPPED???
+    THE HECK
+[2026-08-26 01:28] Tactical: Yeah I jokingly told him the day before the meetup and he was lowk worried
+[2026-08-26 01:29] via ε˂ °Ω°˃ʒ.'.: BAHAHHA
+    WHAT THE HECK
+    well im glad you're not kicnapped too..
+[2026-08-26 01:31] Tactical: Yayy!!
+    I'm alive and kicking
+[2026-08-26 01:36] Tactical: [1 attachment]
+`;
+
+test('reads the file the browser snippet writes', () => {
+  const { messages, format } = parse(SNIPPET_OUTPUT);
+  assert.equal(format, 'transcript');
+  assert.equal(messages.length, 5);
+});
+
+test('handles display names full of unicode', () => {
+  const { messages } = parse(SNIPPET_OUTPUT);
+  assert.equal(messages[0].author, "via ε˂ °Ω°˃ʒ.'.");
+  assert.equal(messages[1].author, 'Tactical');
+});
+
+test('keeps snippet timestamps exact rather than guessing dates', () => {
+  const { messages } = parse(SNIPPET_OUTPUT);
+  assert.equal(messages[0].sentAt, '2026-08-26T01:28:00.000Z');
+  assert.ok(messages.every((m) => m.exactDate));
+});
+
+test('reassembles multi-line messages from the snippet', () => {
+  const { messages } = parse(SNIPPET_OUTPUT);
+  assert.equal(messages[0].content, 'AWW\nSO GLAD U DIDNT GET KIDNAPPED???\nTHE HECK');
+  assert.equal(messages[2].content, "BAHAHHA\nWHAT THE HECK\nwell im glad you're not kicnapped too..");
+});
+
+test('alternating speakers stay correctly attributed', () => {
+  const { messages } = parse(SNIPPET_OUTPUT);
+  assert.deepEqual(
+    messages.map((m) => m.author),
+    ["via ε˂ °Ω°˃ʒ.'.", 'Tactical', "via ε˂ °Ω°˃ʒ.'.", 'Tactical', 'Tactical']
+  );
+});
+
+test('two overlapping snippet runs de-duplicate on import', () => {
+  // Scrolling up and running it again re-captures messages already saved.
+  const first = parse(SNIPPET_OUTPUT).messages;
+  const second = parse(SNIPPET_OUTPUT).messages;
+  const ids = new Set([...first, ...second].map(syntheticId));
+  assert.equal(ids.size, first.length);
+});
