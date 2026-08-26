@@ -260,6 +260,22 @@ Discord, copy, paste into a `.txt` file, then `/import_transcript file:<that
 file>`. This is the fast path for anything longer than a handful of messages,
 and it captures both people.
 
+**On mobile, drag-select doesn't exist.** Discord's mobile app and mobile web
+both cap you at copying one message at a time — there's no multi-select to
+drag. `scripts/copy-conversation.js` is a bookmarklet that works around this:
+run `npm run bookmarklet` to get a `javascript:` URL, save it as a bookmark on
+your phone, then run it from the DM you want. It reads whatever's rendered on
+screen, scrolls up the same way your thumb would to trigger Discord's own
+history loading, and repeats until there's nothing more to load — then a
+button appears to save the file (a tap, not an automatic download, since a
+download fired from deep inside a long scroll loop can get silently blocked
+on mobile). A very long conversation comes out as several files, each sized to
+import on its own; run `/import_transcript` once per file.
+
+This walks Discord's real DOM the way a person scrolling would, not through
+any private API or login token — same access as reading what's on your
+screen, just automated across the whole scroll instead of one visible window.
+
 **A conversation too old to scroll to — use your data package.** **Settings →
 Data & Privacy → Request all of my Data**, wait for the email, and import the
 `messages.csv` for that DM. One caveat that matters: the package contains only
